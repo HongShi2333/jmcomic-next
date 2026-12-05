@@ -1,11 +1,14 @@
 package com.par9uet.jm.ui.screens.readScreen
 
 import android.app.Activity
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,7 +19,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -41,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -118,8 +121,13 @@ fun ComicReadScreen(
     val isContinuous = readMode == READ_MODE_WEBTOON || readMode == READ_MODE_HORIZONTAL
     val zoomState = rememberReaderZoomState()
     var targetIndex by remember { mutableIntStateOf(0) }
+    // 每次主动跳页都递增，保证“拖回同一页”也能触发阅读器滚动。
+    var targetRequestId by remember { mutableIntStateOf(0) }
     var activeDialog by remember { mutableStateOf<ReadPanelDialog?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showReadingMode by rememberSaveable { mutableStateOf(false) }
+    var showBrightness by remember { mutableStateOf(false) }
+    var autoHideSuppressUntil by remember { mutableLongStateOf(0L) }
     var selectedCacheChapterIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var loadedComicId by comicReadViewModel.loadedComicId
     val readHistoryComicId by comicReadViewModel.readHistoryComicId
@@ -185,13 +193,37 @@ fun ComicReadScreen(
         currentIndexState = target
     }
 
+    // 拖动进度条或跳页会触发程序化滚动，此时不要自动隐藏工具栏。
+    fun suppressReaderAutoHide() {
+        autoHideSuppressUntil = SystemClock.uptimeMillis() + 600L
+    }
+
+    fun readerAutoHideAllowed(): Boolean = SystemClock.uptimeMillis() >= autoHideSuppressUntil
+
+    // 拖动进度条时只更新滚动目标，解码交给阅读器自身的可见页回调。
+    fun scrubToIndex(index: Int) {
+        if (size <= 0) return
+
+        val target = index.coerceIn(0, size - 1)
+        if (target == currentIndexState) return
+        if (!isContinuous) {
+            zoomState.reset()
+        }
+        suppressReaderAutoHide()
+        currentIndexState = target
+        targetIndex = target
+        targetRequestId++
+    }
+
     fun jumpToIndex(index: Int) {
         if (size <= 0) return
 
         val target = index.coerceIn(0, size - 1)
         zoomState.reset()
+        suppressReaderAutoHide()
         currentIndexState = target
         targetIndex = target
+        targetRequestId++
         comicReadViewModel.decodeIndex(target, context)
         comicReadViewModel.showToolBar()
     }
@@ -224,6 +256,7 @@ fun ComicReadScreen(
             } else {
                 targetIndex = currentIndexState.coerceAtLeast(0)
             }
+            targetRequestId++
             zoomState.reset()
             comicReadViewModel.decodeIndex(targetIndex, context)
         }
@@ -250,6 +283,7 @@ fun ComicReadScreen(
         zoomState.reset()
         if (size > 0) {
             targetIndex = currentIndexState.coerceIn(0, size - 1)
+            targetRequestId++
         }
     }
 
@@ -352,9 +386,11 @@ fun ComicReadScreen(
                         horizontal = false,
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
+                        targetRequestId = targetRequestId,
                         zoomState = zoomState,
                         comicReadViewModel = comicReadViewModel,
                         doubleTapZoomEnabled = doubleTapZoomEnabled,
+                        shouldAutoHide = ::readerAutoHideAllowed,
                         onIndexChange = ::updateIndexFromReader,
                     )
 
@@ -362,39 +398,47 @@ fun ComicReadScreen(
                         horizontal = true,
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
+                        targetRequestId = targetRequestId,
                         zoomState = zoomState,
                         comicReadViewModel = comicReadViewModel,
                         doubleTapZoomEnabled = false,
+                        shouldAutoHide = ::readerAutoHideAllowed,
                         onIndexChange = ::updateIndexFromReader,
                     )
 
                     READ_MODE_VERTICAL -> ComicPageRead(
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
+                        targetRequestId = targetRequestId,
                         direction = ReaderPageDirection.Vertical,
                         zoomState = zoomState,
                         comicReadViewModel = comicReadViewModel,
                         doubleTapZoomEnabled = doubleTapZoomEnabled,
+                        shouldAutoHide = ::readerAutoHideAllowed,
                         onIndexChange = ::updateIndexFromReader,
                     )
 
                     READ_MODE_RTL -> ComicPageRead(
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
+                        targetRequestId = targetRequestId,
                         direction = ReaderPageDirection.RightToLeft,
                         zoomState = zoomState,
                         comicReadViewModel = comicReadViewModel,
                         doubleTapZoomEnabled = doubleTapZoomEnabled,
+                        shouldAutoHide = ::readerAutoHideAllowed,
                         onIndexChange = ::updateIndexFromReader,
                     )
 
                     else -> ComicPageRead(
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
+                        targetRequestId = targetRequestId,
                         direction = ReaderPageDirection.LeftToRight,
                         zoomState = zoomState,
                         comicReadViewModel = comicReadViewModel,
                         doubleTapZoomEnabled = doubleTapZoomEnabled,
+                        shouldAutoHide = ::readerAutoHideAllowed,
                         onIndexChange = ::updateIndexFromReader,
                     )
                 }
@@ -402,12 +446,27 @@ fun ComicReadScreen(
             if (isShowToolbar && localSetting.readerShowTapZones) {
                 ReaderTapZoneHints(rightToLeft = readMode == READ_MODE_RTL)
             }
+            AnimatedVisibility(
+                modifier = Modifier.fillMaxSize(),
+                visible = showBrightness,
+                enter = slideInHorizontally(
+                    initialOffsetX = { fullWidth -> fullWidth },
+                    animationSpec = tween(durationMillis = 260)
+                ) + fadeIn(animationSpec = tween(durationMillis = 160)),
+                exit = slideOutHorizontally(
+                    targetOffsetX = { fullWidth -> fullWidth },
+                    animationSpec = tween(durationMillis = 220)
+                ) + fadeOut(animationSpec = tween(durationMillis = 160))
+            ) {
+                ReaderBrightnessOverlay(
+                    percent = brightnessPercent,
+                    onPercentChange = { brightnessOverride = it.coerceIn(1, 100) },
+                    onDismiss = { showBrightness = false },
+                )
+            }
             if (!isShowToolbar && localSetting.readerShowPageNumber) {
                 ReaderPageIndicator(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 12.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter),
                     currentIndex = currentIndexState,
                     pageCount = size,
                 )
@@ -492,14 +551,18 @@ fun ComicReadScreen(
                     onPreviousChapter = { navigateToChapter(previousChapter) },
                     onNextChapter = { navigateToChapter(nextChapter) },
                     onPageSelected = { jumpToIndex(it) },
+                    onPageScrubbing = ::scrubToIndex,
                     onOpenChapters = {
                         if (readableChapters.isNotEmpty()) {
                             activeDialog = ReadPanelDialog.Chapter
                         }
                     },
-                    onOpenReadingMode = { showSettings = true },
-                    onOpenBrightness = { showSettings = true },
-                    onOpenSettings = { showSettings = true },
+                    onOpenReadingMode = { showReadingMode = true },
+                    onOpenBrightness = { showBrightness = !showBrightness },
+                    onOpenSettings = {
+                        showBrightness = false
+                        showSettings = true
+                    },
                     onResetZoom = { zoomState.reset() },
                 )
             }
@@ -521,6 +584,14 @@ fun ComicReadScreen(
                 }
             }
         }
+    }
+
+    if (showReadingMode) {
+        ReaderModeSheet(
+            readMode = readMode,
+            onApply = localSettingManager::updateReadMode,
+            onDismiss = { showReadingMode = false },
+        )
     }
 
     if (showSettings) {

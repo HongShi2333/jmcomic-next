@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -36,19 +37,22 @@ internal enum class ReaderPageDirection {
 internal fun ComicPageRead(
     initialIndex: Int,
     targetIndex: Int,
+    targetRequestId: Int = 0,
     direction: ReaderPageDirection,
     zoomState: ReaderZoomState,
     comicReadViewModel: ComicReadViewModel = koinViewModel(),
     doubleTapZoomEnabled: Boolean = true,
+    shouldAutoHide: () -> Boolean = { true },
     onIndexChange: (Int) -> Unit,
 ) {
+    val latestShouldAutoHide by rememberUpdatedState(shouldAutoHide)
     val comicPicState by comicReadViewModel.comicPicState.collectAsState()
     val list = comicPicState.data ?: emptyList()
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = initialIndex.coerceAtLeast(0)) { list.size }
 
-    LaunchedEffect(targetIndex, list.size) {
+    LaunchedEffect(targetRequestId, list.size) {
         if (list.isEmpty()) return@LaunchedEffect
         val target = targetIndex.coerceIn(0, list.lastIndex)
         if (target != pagerState.currentPage) {
@@ -59,7 +63,7 @@ internal fun ComicPageRead(
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.isScrollInProgress }
             .filter { it }
-            .collect { comicReadViewModel.hideToolBar() }
+            .collect { if (latestShouldAutoHide()) comicReadViewModel.hideToolBar() }
     }
 
     LaunchedEffect(pagerState) {
