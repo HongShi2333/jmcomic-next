@@ -9,7 +9,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -17,6 +16,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import com.par9uet.jm.data.models.ReaderPageItem
 import com.par9uet.jm.ui.components.ComicPicImage
 import com.par9uet.jm.ui.viewModel.ComicReadViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -35,6 +35,7 @@ internal enum class ReaderPageDirection {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ComicPageRead(
+    pages: List<ReaderPageItem>,
     initialIndex: Int,
     targetIndex: Int,
     targetRequestId: Int = 0,
@@ -46,15 +47,15 @@ internal fun ComicPageRead(
     onIndexChange: (Int) -> Unit,
 ) {
     val latestShouldAutoHide by rememberUpdatedState(shouldAutoHide)
-    val comicPicState by comicReadViewModel.comicPicState.collectAsState()
-    val list = comicPicState.data ?: emptyList()
+    val latestPages by rememberUpdatedState(pages)
+    val latestOnIndexChange by rememberUpdatedState(onIndexChange)
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(initialPage = initialIndex.coerceAtLeast(0)) { list.size }
+    val pagerState = rememberPagerState(initialPage = initialIndex.coerceAtLeast(0)) { pages.size }
 
-    LaunchedEffect(targetRequestId, list.size) {
-        if (list.isEmpty()) return@LaunchedEffect
-        val target = targetIndex.coerceIn(0, list.lastIndex)
+    LaunchedEffect(targetRequestId) {
+        if (pages.isEmpty()) return@LaunchedEffect
+        val target = targetIndex.coerceIn(0, pages.lastIndex)
         if (target != pagerState.currentPage) {
             pagerState.scrollToPage(target)
         }
@@ -70,14 +71,14 @@ internal fun ComicPageRead(
         snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
             .collect { page ->
-                onIndexChange(page)
-                comicReadViewModel.decodeIndex(page, context)
+                latestOnIndexChange(page)
+                comicReadViewModel.decodeReaderPage(latestPages, page, context)
             }
     }
 
     fun turnPage(delta: Int) {
-        if (list.isEmpty()) return
-        val target = (pagerState.currentPage + delta).coerceIn(0, list.lastIndex)
+        if (pages.isEmpty()) return
+        val target = (pagerState.currentPage + delta).coerceIn(0, pages.lastIndex)
         if (target == pagerState.currentPage) return
         coroutineScope.launch {
             pagerState.animateScrollToPage(
@@ -102,27 +103,38 @@ internal fun ComicPageRead(
         )
 
     val pageContent: @Composable (Int) -> Unit = { page ->
-        val item = list.getOrNull(page)
-        if (item != null) {
-            // 只允许当前页参与缩放，否则相邻页会跟着共享的缩放状态一起放大并露出第二张图。
-            val isCurrentPage = page == pagerState.currentPage
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (isCurrentPage) {
-                            Modifier.readerZoomable(zoomState)
-                        } else {
-                            Modifier
-                        }
+        when (val item = pages.getOrNull(page)) {
+            is ReaderPageItem.Image -> {
+                // 只允许当前页参与缩放，否则相邻页会跟着共享的缩放状态一起放大并露出第二张图。
+                val isCurrentPage = page == pagerState.currentPage
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (isCurrentPage) {
+                                Modifier.readerZoomable(zoomState)
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    ComicPicImage(
+                        comicPicImageState = item.state,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit,
                     )
-            ) {
-                ComicPicImage(
-                    comicPicImageState = item,
+                }
+            }
+
+            is ReaderPageItem.ChapterGap -> {
+                ChapterTransitionPage(
+                    finishedLabel = item.finishedLabel,
+                    nextLabel = item.nextLabel,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit,
                 )
             }
+
+            null -> Unit
         }
     }
 

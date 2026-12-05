@@ -19,6 +19,7 @@ import com.par9uet.jm.cache.listComicImagePaths
 import com.par9uet.jm.data.models.Comic
 import com.par9uet.jm.data.models.ComicChapter
 import com.par9uet.jm.data.models.ComicPicImageState
+import com.par9uet.jm.data.models.ReaderPageItem
 import com.par9uet.jm.database.model.DownloadComic
 import com.par9uet.jm.database.dao.DownloadComicDao
 import com.par9uet.jm.repository.ComicRepository
@@ -40,6 +41,7 @@ import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipInputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -199,6 +201,37 @@ class ComicReadViewModel(
                 it.copy(
                     isLoading = false
                 )
+            }
+        }
+    }
+
+    /** 加载相邻章节的图片列表，用于在同一个阅读器里连续翻阅前后章节。 */
+    fun loadChapterPicList(
+        chapterId: Int,
+        shunt: String,
+        onSuccess: (List<ComicPicImageState>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            when (val data = comicRepository.getComicPicList(chapterId, shunt)) {
+                is NetWorkResult.Success<ComicPicListResponse> -> {
+                    onSuccess(
+                        data.data.list.mapIndexed { index, item ->
+                            ComicPicImageState(
+                                index,
+                                chapterId,
+                                item,
+                                data.data.__scrambleId,
+                                data.data.__speed,
+                                picImageLoader,
+                                imageFetcher = {
+                                    comicRepository.downloadImageBytes(chapterId, index)
+                                }
+                            )
+                        }
+                    )
+                }
+
+                is NetWorkResult.Error -> Unit
             }
         }
     }
@@ -404,6 +437,81 @@ class ComicReadViewModel(
         val end = min(size - 1, max(firstIndex, lastIndex) + count)
         for (i in start..end) {
             decode(i, context)
+        }
+    }
+
+    // 合并多章阅读时，按页面自身去重解码，避免跨章节索引失效。
+    private val readerDecodedPageKeys = mutableSetOf<String>()
+
+    fun decodeReaderPage(pages: List<ReaderPageItem>, index: Int, context: Context) {
+        if (pages.isEmpty()) return
+        val count = localSettingManager.localSettingState.value.prefetchCount
+        decodeReaderRange(
+            pages = pages,
+            start = max(0, index - count),
+            end = min(pages.lastIndex, index + count),
+            context = context,
+        )
+        releaseFarReaderPages(pages, index)
+    }
+
+    /** 连续阅读时回收远离当前页的已解码位图，避免多章节累积导致内存过大。 */
+    private fun releaseFarReaderPages(
+        pages: List<ReaderPageItem>,
+        centerIndex: Int,
+        keepDistance: Int = 20,
+    ) {
+        pages.forEachIndexed { index, item ->
+            if (abs(index - centerIndex) <= keepDistance) return@forEachIndexed
+            val page = (item as? ReaderPageItem.Image)?.state ?: return@forEachIndexed
+            val key = "${page.comicId}_${page.index}"
+            if (readerDecodedPageKeys.remove(key)) {
+                page.releaseBitmap()
+            }
+        }
+    }
+
+    fun decodeReaderVisibleRange(
+        pages: List<ReaderPageItem>,
+        firstIndex: Int,
+        lastIndex: Int,
+        context: Context,
+    ) {
+        if (pages.isEmpty()) return
+        val count = localSettingManager.localSettingState.value.prefetchCount
+        decodeReaderRange(
+            pages = pages,
+            start = max(0, min(firstIndex, lastIndex) - count),
+            end = min(pages.lastIndex, max(firstIndex, lastIndex) + count),
+            context = context,
+        )
+    }
+
+    private fun decodeReaderRange(
+        pages: List<ReaderPageItem>,
+        start: Int,
+        end: Int,
+        context: Context,
+    ) {
+        if (start > end) return
+        val setting = localSettingManager.localSettingState.value
+        val downscale = setting.readMemoryOptEnabled
+        val semaphore = getDecodeSemaphore()
+        for (i in start..end) {
+            val page = (pages.getOrNull(i) as? ReaderPageItem.Image)?.state ?: continue
+            val key = "${page.comicId}_${page.index}"
+            if (!readerDecodedPageKeys.add(key)) continue
+            viewModelScope.launch {
+                try {
+                    if (semaphore != null) {
+                        semaphore.withPermit { page.decode(context, downscale = downscale) }
+                    } else {
+                        page.decode(context, downscale = downscale)
+                    }
+                } catch (e: Exception) {
+                    log("decode reader page failed: ${e.message}")
+                }
+            }
         }
     }
 

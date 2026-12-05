@@ -62,6 +62,17 @@ class ComicPicImageState(
 
     var imageResultState by mutableStateOf<ImageResultState>(ImageResultState.Loading)
 
+    /** 记录解码后的宽高比，释放位图后仍能保持页面高度不跳动。 */
+    var aspectRatioHint by mutableStateOf<Float?>(null)
+        private set
+
+    /** 释放已解码的位图，供连续阅读时回收远离当前页的图片内存。 */
+    fun releaseBitmap() {
+        if (imageResultState is ImageResultState.Success) {
+            imageResultState = ImageResultState.Loading
+        }
+    }
+
     suspend fun decode(
         context: Context,
         downscale: Boolean = false,
@@ -110,6 +121,7 @@ class ComicPicImageState(
                         }
                 val decodeImageAspectRatio =
                     decodeImageBitmap.width * 1.0f / decodeImageBitmap.height
+                aspectRatioHint = decodeImageAspectRatio
                 imageResultState = ImageResultState.Success(decodeImageBitmap, decodeImageAspectRatio)
                 return
             } catch (e: Exception) {
@@ -138,6 +150,7 @@ class ComicPicImageState(
                 saveBitmapAsWebp(decodedBitmap, cacheFile)
                 decodedImageBitmap = decodedBitmap.asImageBitmap()
             }
+            aspectRatioHint = decodeImageAspectRatio
             imageResultState =
                 ImageResultState.Success(decodedImageBitmap, decodeImageAspectRatio)
         } catch (e: OutOfMemoryError) {

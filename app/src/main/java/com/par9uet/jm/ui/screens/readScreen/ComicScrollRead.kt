@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -21,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.par9uet.jm.data.models.ComicPicImageState
 import com.par9uet.jm.data.models.ImageResultState
+import com.par9uet.jm.data.models.ReaderPageItem
 import com.par9uet.jm.ui.components.ComicPicImage
 import com.par9uet.jm.ui.viewModel.ComicReadViewModel
 import com.par9uet.jm.utils.log
@@ -35,6 +35,7 @@ import org.koin.androidx.compose.koinViewModel
 @OptIn(FlowPreview::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ComicContinuousRead(
+    pages: List<ReaderPageItem>,
     horizontal: Boolean,
     initialIndex: Int,
     targetIndex: Int,
@@ -46,17 +47,17 @@ internal fun ComicContinuousRead(
     onIndexChange: (Int) -> Unit,
 ) {
     val latestShouldAutoHide by rememberUpdatedState(shouldAutoHide)
+    val latestPages by rememberUpdatedState(pages)
+    val latestOnIndexChange by rememberUpdatedState(onIndexChange)
     val coroutineScope = rememberCoroutineScope()
-    val comicPicState by comicReadViewModel.comicPicState.collectAsState()
-    val list = comicPicState.data ?: emptyList()
     val context = LocalContext.current
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = initialIndex.coerceAtLeast(0)
     )
 
-    LaunchedEffect(targetRequestId, list.size) {
-        if (list.isEmpty()) return@LaunchedEffect
-        val target = targetIndex.coerceIn(0, list.lastIndex)
+    LaunchedEffect(targetRequestId) {
+        if (pages.isEmpty()) return@LaunchedEffect
+        val target = targetIndex.coerceIn(0, pages.lastIndex)
         if (listState.firstVisibleItemIndex != target) {
             listState.scrollToItem(target)
         }
@@ -82,25 +83,25 @@ internal fun ComicContinuousRead(
                 .distinctUntilChanged()
                 .debounce(120)
                 .collect { (first, last) ->
-                    comicReadViewModel.decodeVisibleRange(first, last, context)
+                    comicReadViewModel.decodeReaderVisibleRange(latestPages, first, last, context)
                 }
         }
         launch {
             snapshotFlow { listState.firstVisibleItemIndex }
                 .distinctUntilChanged()
                 .collect { visibleIndex ->
-                    if (list.isEmpty()) return@collect
-                    val pageIndex = visibleIndex.coerceIn(0, list.lastIndex)
+                    if (latestPages.isEmpty()) return@collect
+                    val pageIndex = visibleIndex.coerceIn(0, latestPages.lastIndex)
                     log("visible page index = $pageIndex")
-                    onIndexChange(pageIndex)
-                    comicReadViewModel.decodeIndex(pageIndex, context)
+                    latestOnIndexChange(pageIndex)
+                    comicReadViewModel.decodeReaderPage(latestPages, pageIndex, context)
                 }
         }
     }
 
     fun jumpPage(delta: Int) {
-        if (list.isEmpty()) return
-        val target = (listState.firstVisibleItemIndex + delta).coerceIn(0, list.lastIndex)
+        if (pages.isEmpty()) return
+        val target = (listState.firstVisibleItemIndex + delta).coerceIn(0, pages.lastIndex)
         if (target == listState.firstVisibleItemIndex) return
         coroutineScope.launch {
             listState.animateScrollToItem(target)
@@ -137,15 +138,25 @@ internal fun ComicContinuousRead(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                itemsIndexed(list, key = { _, item -> "${item.comicId}_${item.originSrc}" }) { _, item ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .aspectRatio(item.aspectRatioOrFallback())
-                    ) {
-                        ComicPicImage(
-                            comicPicImageState = item,
-                            modifier = Modifier.fillMaxSize(),
+                itemsIndexed(pages, key = { _, item -> item.listKey() }) { _, item ->
+                    when (item) {
+                        is ReaderPageItem.Image -> Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .aspectRatio(item.state.aspectRatioOrFallback())
+                        ) {
+                            ComicPicImage(
+                                comicPicImageState = item.state,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        is ReaderPageItem.ChapterGap -> ChapterTransitionPage(
+                            finishedLabel = item.finishedLabel,
+                            nextLabel = item.nextLabel,
+                            modifier = Modifier
+                                .fillParentMaxWidth(0.8f)
+                                .fillMaxHeight(),
                         )
                     }
                 }
@@ -156,15 +167,25 @@ internal fun ComicContinuousRead(
                 userScrollEnabled = !zoomState.isZoomed,
                 modifier = scrollModifier,
             ) {
-                itemsIndexed(list, key = { _, item -> "${item.comicId}_${item.originSrc}" }) { _, item ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(item.aspectRatioOrFallback())
-                    ) {
-                        ComicPicImage(
-                            comicPicImageState = item,
-                            modifier = Modifier.fillMaxSize(),
+                itemsIndexed(pages, key = { _, item -> item.listKey() }) { _, item ->
+                    when (item) {
+                        is ReaderPageItem.Image -> Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(item.state.aspectRatioOrFallback())
+                        ) {
+                            ComicPicImage(
+                                comicPicImageState = item.state,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        is ReaderPageItem.ChapterGap -> ChapterTransitionPage(
+                            finishedLabel = item.finishedLabel,
+                            nextLabel = item.nextLabel,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillParentMaxHeight(0.6f),
                         )
                     }
                 }
@@ -173,8 +194,13 @@ internal fun ComicContinuousRead(
     }
 }
 
+private fun ReaderPageItem.listKey(): String = when (this) {
+    is ReaderPageItem.Image -> "${chapterId}_${pageIndexInChapter}"
+    is ReaderPageItem.ChapterGap -> "gap_${finishedChapterId}_${nextChapterId}"
+}
+
 private fun ComicPicImageState.aspectRatioOrFallback(): Float =
     when (val state = imageResultState) {
         is ImageResultState.Success -> state.decodeImageAspectRatio
-        else -> 9f / 16f
+        else -> aspectRatioHint ?: (9f / 16f)
     }

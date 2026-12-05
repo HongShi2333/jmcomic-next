@@ -62,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.par9uet.jm.data.models.ComicChapter
+import com.par9uet.jm.data.models.ComicPicImageState
+import com.par9uet.jm.data.models.ReaderPageItem
 import com.par9uet.jm.data.models.READER_BACKGROUND_THEME
 import com.par9uet.jm.data.models.READER_BACKGROUND_WHITE
 import com.par9uet.jm.data.models.READ_MODE_HORIZONTAL
@@ -93,7 +95,14 @@ fun ComicReadScreen(
     val context = LocalContext.current
     val mainNavController = LocalMainNavController.current
     val isShowToolbar by comicReadViewModel.isShowToolBar
-    val size = comicReadViewModel.size
+    // 连续阅读：已拼接到当前页面流里的章节，向前读完会继续追加下一章。
+    var loadedChapterIds by remember(comicId) { mutableStateOf(listOf(comicId)) }
+    var chapterPagesById by remember(comicId) {
+        mutableStateOf<Map<Int, List<ComicPicImageState>>>(emptyMap())
+    }
+    var loadingChapterIds by remember(comicId) { mutableStateOf<Set<Int>>(emptySet()) }
+    var pendingRestoreIndex by remember(comicId) { mutableIntStateOf(-1) }
+    var lastReaderPages by remember(comicId) { mutableStateOf<List<ReaderPageItem>>(emptyList()) }
     var currentIndexState by comicReadViewModel.currentIndexState
     val localSetting by localSettingManager.localSettingState.collectAsState()
     var brightnessOverride by rememberSaveable { mutableIntStateOf(0) }
@@ -163,11 +172,188 @@ fun ComicReadScreen(
         readableChapters.indexOfFirst { it.id == comicId }
     }
     val currentChapter = readableChapters.getOrNull(chapterIndex)
-    val previousChapter = remember(readableChapters, chapterIndex) {
-        readableChapters.getOrNull(chapterIndex - 1)
+    val chapterOrder = remember(readableChapters) {
+        readableChapters.mapIndexed { index, chapter -> chapter.id to index }.toMap()
     }
-    val nextChapter = remember(readableChapters, chapterIndex) {
-        readableChapters.getOrNull(chapterIndex + 1)
+    fun chapterLabelOf(id: Int): String {
+        val position = chapterOrder[id] ?: return ""
+        return readableChapters[position].name.ifBlank { "第 ${position + 1} 话" }
+    }
+    val chapterLabel = chapterLabelOf(comicId)
+
+    val shunt = localSetting.shunt
+    fun requestChapterPages(id: Int) {
+        if (id == comicId) return
+        if (chapterPagesById.containsKey(id) || id in loadingChapterIds) return
+        loadingChapterIds = loadingChapterIds + id
+        comicReadViewModel.loadChapterPicList(id, shunt) { loaded ->
+            chapterPagesById = chapterPagesById + (id to loaded)
+            loadingChapterIds = loadingChapterIds - id
+        }
+    }
+
+    fun appendChapter(id: Int) {
+        if (loadedChapterIds.contains(id)) return
+        requestChapterPages(id)
+        loadedChapterIds = loadedChapterIds + id
+    }
+
+    fun prependChapter(id: Int) {
+        if (loadedChapterIds.contains(id)) return
+        requestChapterPages(id)
+        loadedChapterIds = listOf(id) + loadedChapterIds
+    }
+
+    val currentChapterPages = comicPicState.data.orEmpty()
+    val orderedChapterIds = loadedChapterIds
+    val readerPages = remember(
+        orderedChapterIds,
+        chapterPagesById,
+        currentChapterPages,
+        chapterOrder,
+        readableChapters,
+    ) {
+        buildList {
+            var lastRenderedId: Int? = null
+            var lastRenderedLabel: String? = null
+            orderedChapterIds.forEach { id ->
+                val pages = if (id == comicId) {
+                    currentChapterPages
+                } else {
+                    chapterPagesById[id].orEmpty()
+                }
+                if (pages.isEmpty()) return@forEach
+                val label = chapterLabelOf(id)
+                if (lastRenderedId != null) {
+                    add(
+                        ReaderPageItem.ChapterGap(
+                            finishedChapterId = lastRenderedId,
+                            finishedLabel = lastRenderedLabel.orEmpty(),
+                            nextChapterId = id,
+                            nextLabel = label,
+                        )
+                    )
+                }
+                pages.forEachIndexed { index, page ->
+                    add(
+                        ReaderPageItem.Image(
+                            state = page,
+                            chapterId = id,
+                            pageIndexInChapter = index,
+                            chapterPageCount = pages.size,
+                            chapterName = label,
+                        )
+                    )
+                }
+                lastRenderedId = id
+                lastRenderedLabel = label
+            }
+        }
+    }
+    val pageCount = readerPages.size
+    val focusedItem = readerPages.getOrNull(currentIndexState)
+    val focusedChapterId = (focusedItem as? ReaderPageItem.Image)?.chapterId
+        ?: (focusedItem as? ReaderPageItem.ChapterGap)?.finishedChapterId
+        ?: comicId
+    val focusedChapterPosition = chapterOrder[focusedChapterId] ?: chapterIndex
+    val focusedPageCount = readerPages
+        .filterIsInstance<ReaderPageItem.Image>()
+        .count { it.chapterId == focusedChapterId }
+    val focusedPageIndex = when (focusedItem) {
+        is ReaderPageItem.Image -> focusedItem.pageIndexInChapter
+        else -> (focusedPageCount - 1).coerceAtLeast(0)
+    }
+    val focusedPageLabel = if (focusedPageCount <= 0) {
+        "0 / 0"
+    } else {
+        "${focusedPageIndex + 1} / $focusedPageCount"
+    }
+
+    // 读到已加载内容的末尾时继续追加下一章；回到最顶端时把上一章接进来。
+    LaunchedEffect(
+        readableChapters,
+        focusedChapterId,
+        currentIndexState,
+        loadedChapterIds,
+        localOnly,
+        shunt,
+    ) {
+        if (localOnly || readableChapters.isEmpty()) return@LaunchedEffect
+        val focusPosition = chapterOrder[focusedChapterId] ?: return@LaunchedEffect
+        if (loadedChapterIds.lastOrNull() == focusedChapterId) {
+            readableChapters.getOrNull(focusPosition + 1)?.let { appendChapter(it.id) }
+        }
+        val firstLoadedId = loadedChapterIds.firstOrNull() ?: return@LaunchedEffect
+        val firstLoadedPosition = chapterOrder[firstLoadedId] ?: focusPosition
+        // 上一章先只加载页面数据，等真正划到顶端再插入，避免中途插入造成跳动。
+        readableChapters.getOrNull(firstLoadedPosition - 1)?.let { requestChapterPages(it.id) }
+        if (firstLoadedId == focusedChapterId) {
+            val firstPageIndex = readerPages.indexOfFirst {
+                it is ReaderPageItem.Image && it.chapterId == focusedChapterId
+            }
+            if (firstPageIndex >= 0 && currentIndexState == firstPageIndex) {
+                readableChapters.getOrNull(firstLoadedPosition - 1)?.let {
+                    prependChapter(it.id)
+                }
+            }
+        }
+    }
+
+    // 读到最后一页或看到章节过渡页时，补记该章为已读完。
+    var savedFinishedChapterIds by remember(comicId) { mutableStateOf<Set<Int>>(emptySet()) }
+    LaunchedEffect(currentIndexState, readerPages, readHistoryComicId) {
+        if (!localSetting.comicReadingMemoryEnabled) return@LaunchedEffect
+        val focused = readerPages.getOrNull(currentIndexState)
+        val finishedChapterId = when {
+            focused is ReaderPageItem.ChapterGap -> focused.finishedChapterId
+            focused is ReaderPageItem.Image &&
+                focused.pageIndexInChapter == focused.chapterPageCount - 1 -> focused.chapterId
+            else -> return@LaunchedEffect
+        }
+        if (finishedChapterId in savedFinishedChapterIds) return@LaunchedEffect
+        val finishedPageCount = readerPages
+            .filterIsInstance<ReaderPageItem.Image>()
+            .count { it.chapterId == finishedChapterId }
+        if (finishedPageCount <= 0) return@LaunchedEffect
+        savedFinishedChapterIds = savedFinishedChapterIds + finishedChapterId
+        // 必须写到当前系列/分组的历史条目上，否则已读状态不会出现在章节列表里。
+        val historyKey = readHistoryComicId.takeIf { it > 0 }
+            ?: readHistoryManager.historyKeyForChapter(finishedChapterId)
+        readHistoryManager.saveReadProgress(
+            historyKey,
+            finishedChapterId,
+            finishedPageCount - 1,
+            finishedPageCount,
+        )
+    }
+
+    // 恢复进度；页面列表变化时用当前页做锚点，保持阅读位置不跳动。
+    LaunchedEffect(readerPages, pendingRestoreIndex) {
+        if (pendingRestoreIndex >= 0) {
+            val target = readerPages.indexOfFirst {
+                it is ReaderPageItem.Image &&
+                    it.chapterId == comicId &&
+                    it.pageIndexInChapter == pendingRestoreIndex
+            }
+            if (target >= 0) {
+                pendingRestoreIndex = -1
+                lastReaderPages = readerPages
+                currentIndexState = target
+                targetIndex = target
+                targetRequestId++
+            }
+            return@LaunchedEffect
+        }
+        val old = lastReaderPages
+        lastReaderPages = readerPages
+        if (old.isEmpty() || old === readerPages) return@LaunchedEffect
+        val currentPage = old.getOrNull(currentIndexState) ?: return@LaunchedEffect
+        val newIndex = readerPages.indexOfFirst { it.samePageAs(currentPage) }
+        if (newIndex >= 0 && newIndex != currentIndexState) {
+            currentIndexState = newIndex
+            targetIndex = newIndex
+            targetRequestId++
+        }
     }
 
     fun navigateToChapter(chapter: ComicChapter?) {
@@ -185,8 +371,12 @@ fun ComicReadScreen(
         }
     }
 
+    // 阅读器侧可能长期持有旧回调，这里通过 State 读取最新的页面流。
+    val readerPagesState = rememberUpdatedState(readerPages)
     fun updateIndexFromReader(index: Int) {
-        val target = index.coerceIn(0, maxOf(0, size - 1))
+        val count = readerPagesState.value.size
+        if (count <= 0) return
+        val target = index.coerceIn(0, count - 1)
         if (!isContinuous && target != currentIndexState) {
             zoomState.reset()
         }
@@ -202,9 +392,10 @@ fun ComicReadScreen(
 
     // 拖动进度条时只更新滚动目标，解码交给阅读器自身的可见页回调。
     fun scrubToIndex(index: Int) {
-        if (size <= 0) return
+        val count = readerPagesState.value.size
+        if (count <= 0) return
 
-        val target = index.coerceIn(0, size - 1)
+        val target = index.coerceIn(0, count - 1)
         if (target == currentIndexState) return
         if (!isContinuous) {
             zoomState.reset()
@@ -216,16 +407,39 @@ fun ComicReadScreen(
     }
 
     fun jumpToIndex(index: Int) {
-        if (size <= 0) return
+        val pages = readerPagesState.value
+        if (pages.isEmpty()) return
 
-        val target = index.coerceIn(0, size - 1)
+        val target = index.coerceIn(0, pages.lastIndex)
         zoomState.reset()
         suppressReaderAutoHide()
         currentIndexState = target
         targetIndex = target
         targetRequestId++
-        comicReadViewModel.decodeIndex(target, context)
+        comicReadViewModel.decodeReaderPage(pages, target, context)
         comicReadViewModel.showToolBar()
+    }
+
+    // 若目标章节已经合并进当前页面流，直接滚动过去，不再跳转页面。
+    fun jumpToChapter(chapter: ComicChapter?): Boolean {
+        if (chapter == null) return false
+        val index = readerPagesState.value.indexOfFirst { item ->
+            item is ReaderPageItem.Image && item.chapterId == chapter.id
+        }
+        if (index < 0) return false
+        jumpToIndex(index)
+        return true
+    }
+
+    // 底部滑块按“当前章节内页码”工作，这里换算成合并流里的全局索引。
+    fun chapterPageToGlobal(localPage: Int): Int? {
+        val pages = readerPagesState.value
+        val focused = pages.getOrNull(currentIndexState)
+        val focusId = (focused as? ReaderPageItem.Image)?.chapterId
+            ?: (focused as? ReaderPageItem.ChapterGap)?.finishedChapterId
+            ?: comicId
+        val start = pages.indexOfFirst { it is ReaderPageItem.Image && it.chapterId == focusId }
+        return if (start >= 0) (start + localPage).coerceIn(0, pages.lastIndex) else null
     }
 
     val volumePageTurnHandler = rememberUpdatedState<(Boolean) -> Unit> { isVolumeUp ->
@@ -250,15 +464,10 @@ fun ComicReadScreen(
                 // Read the ViewModel state directly: composition can still hold
                 // the old zero page count in the frame where data arrives.
                 val restoredIndex = savedIndex.coerceIn(0, maxOf(0, comicReadViewModel.size - 1))
-                currentIndexState = restoredIndex
-                targetIndex = restoredIndex
+                pendingRestoreIndex = restoredIndex
                 loadedComicId = comicId
-            } else {
-                targetIndex = currentIndexState.coerceAtLeast(0)
             }
-            targetRequestId++
             zoomState.reset()
-            comicReadViewModel.decodeIndex(targetIndex, context)
         }
         if (localOnly) {
             comicReadViewModel.clearComicDetail()
@@ -281,25 +490,32 @@ fun ComicReadScreen(
     // 切换阅读模式时保持当前页，并还原缩放
     LaunchedEffect(readMode) {
         zoomState.reset()
-        if (size > 0) {
-            targetIndex = currentIndexState.coerceIn(0, size - 1)
+        if (pageCount > 0) {
+            targetIndex = currentIndexState.coerceIn(0, pageCount - 1)
             targetRequestId++
         }
     }
 
-    // 退出阅读时保存当前页数进度
+    // 退出阅读时按当前实际所在章节保存进度。
     val latestPageIndex by rememberUpdatedState(currentIndexState)
-    val latestPageCount by rememberUpdatedState(size)
-    val latestHistoryComicId by rememberUpdatedState(readHistoryComicId)
     val latestReadingMemoryEnabled by rememberUpdatedState(localSetting.comicReadingMemoryEnabled)
+    val latestReadHistoryComicId by rememberUpdatedState(readHistoryComicId)
     DisposableEffect(comicId) {
         onDispose {
-            if (latestReadingMemoryEnabled && latestPageCount > 0 && latestHistoryComicId > 0) {
+            // 停在过渡页时，把进度记到上一张实际图片所属的章节。
+            val pages = readerPagesState.value
+            val item = pages.getOrNull(latestPageIndex) as? ReaderPageItem.Image
+                ?: pages
+                    .take(latestPageIndex)
+                    .lastOrNull { it is ReaderPageItem.Image } as? ReaderPageItem.Image
+            if (latestReadingMemoryEnabled && item != null && item.chapterPageCount > 0) {
+                val historyKey = latestReadHistoryComicId.takeIf { it > 0 }
+                    ?: readHistoryManager.historyKeyForChapter(item.chapterId)
                 readHistoryManager.saveReadProgress(
-                    latestHistoryComicId,
-                    comicId,
-                    latestPageIndex,
-                    latestPageCount
+                    historyKey,
+                    item.chapterId,
+                    item.pageIndexInChapter,
+                    item.chapterPageCount
                 )
             }
         }
@@ -336,19 +552,28 @@ fun ComicReadScreen(
         }
     }
 
-    val initialIndex = if (size > 0) currentIndexState.coerceIn(0, size - 1) else 0
+    val initialIndex = if (pageCount > 0) currentIndexState.coerceIn(0, pageCount - 1) else 0
     val readerTitle = if (localOnly) {
         "本地阅读"
     } else {
         comic?.name.orEmpty().ifBlank { "阅读" }
     }
-    val chapterLabel = currentChapter?.name.orEmpty().ifBlank {
-        if (chapterIndex >= 0) "第 ${chapterIndex + 1} 话" else ""
-    }
-    val subtitle = if (localOnly) {
-        chapterLabel.ifBlank { "本地缓存" }
+    val visibleChapter = readableChapters.getOrNull(focusedChapterPosition) ?: currentChapter
+    val visiblePreviousChapter = if (focusedChapterPosition > 0) {
+        readableChapters[focusedChapterPosition - 1]
     } else {
-        chapterLabel
+        null
+    }
+    val visibleNextChapter = if (focusedChapterPosition >= 0) {
+        readableChapters.getOrNull(focusedChapterPosition + 1)
+    } else {
+        null
+    }
+    val visibleChapterLabel = visibleChapter?.name.orEmpty().ifBlank { chapterLabel }
+    val subtitle = if (localOnly) {
+        visibleChapterLabel.ifBlank { "本地缓存" }
+    } else {
+        visibleChapterLabel
     }
     val doubleTapZoomEnabled = localSetting.readerDoubleTapZoomEnabled
 
@@ -362,13 +587,18 @@ fun ComicReadScreen(
                 modifier = Modifier.align(Alignment.Center),
                 color = readerContentColor.copy(alpha = 0.7f),
             )
-        } else if (size <= 0) {
+        } else if (pageCount <= 0) {
             Text(
                 text = comicPicState.errorMsg.orEmpty().ifBlank { "暂无可阅读图片" },
                 color = readerContentColor.copy(alpha = 0.7f),
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(horizontal = 24.dp)
+            )
+        } else if (pendingRestoreIndex >= 0) {
+            CircularProgressIndicator(
+                modifier = Modifier.align(Alignment.Center),
+                color = readerContentColor.copy(alpha = 0.7f),
             )
         } else {
             Box(
@@ -383,6 +613,7 @@ fun ComicReadScreen(
             ) {
                 when (readMode) {
                     READ_MODE_WEBTOON -> ComicContinuousRead(
+                        pages = readerPages,
                         horizontal = false,
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
@@ -395,6 +626,7 @@ fun ComicReadScreen(
                     )
 
                     READ_MODE_HORIZONTAL -> ComicContinuousRead(
+                        pages = readerPages,
                         horizontal = true,
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
@@ -407,6 +639,7 @@ fun ComicReadScreen(
                     )
 
                     READ_MODE_VERTICAL -> ComicPageRead(
+                        pages = readerPages,
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
                         targetRequestId = targetRequestId,
@@ -419,6 +652,7 @@ fun ComicReadScreen(
                     )
 
                     READ_MODE_RTL -> ComicPageRead(
+                        pages = readerPages,
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
                         targetRequestId = targetRequestId,
@@ -431,6 +665,7 @@ fun ComicReadScreen(
                     )
 
                     else -> ComicPageRead(
+                        pages = readerPages,
                         initialIndex = initialIndex,
                         targetIndex = targetIndex,
                         targetRequestId = targetRequestId,
@@ -467,8 +702,8 @@ fun ComicReadScreen(
             if (!isShowToolbar && localSetting.readerShowPageNumber) {
                 ReaderPageIndicator(
                     modifier = Modifier.align(Alignment.BottomCenter),
-                    currentIndex = currentIndexState,
-                    pageCount = size,
+                    currentIndex = focusedPageIndex,
+                    pageCount = focusedPageCount,
                 )
             }
             AnimatedVisibility(
@@ -542,16 +777,30 @@ fun ComicReadScreen(
                 ) + fadeOut()
             ) {
                 ReaderBottomBar(
-                    currentIndex = currentIndexState,
-                    pageCount = size,
+                    currentIndex = focusedPageIndex,
+                    pageCount = focusedPageCount,
+                    pageLabel = focusedPageLabel,
+                    positionKey = focusedChapterId,
                     readingMode = readMode,
-                    previousChapterEnabled = previousChapter != null,
-                    nextChapterEnabled = nextChapter != null,
+                    previousChapterEnabled = visiblePreviousChapter != null,
+                    nextChapterEnabled = visibleNextChapter != null,
                     zoomed = zoomState.isZoomed,
-                    onPreviousChapter = { navigateToChapter(previousChapter) },
-                    onNextChapter = { navigateToChapter(nextChapter) },
-                    onPageSelected = { jumpToIndex(it) },
-                    onPageScrubbing = ::scrubToIndex,
+                    onPreviousChapter = {
+                        if (!jumpToChapter(visiblePreviousChapter)) {
+                            navigateToChapter(visiblePreviousChapter)
+                        }
+                    },
+                    onNextChapter = {
+                        if (!jumpToChapter(visibleNextChapter)) {
+                            navigateToChapter(visibleNextChapter)
+                        }
+                    },
+                    onPageSelected = { local ->
+                        chapterPageToGlobal(local)?.let { jumpToIndex(it) }
+                    },
+                    onPageScrubbing = { local ->
+                        chapterPageToGlobal(local)?.let { scrubToIndex(it) }
+                    },
                     onOpenChapters = {
                         if (readableChapters.isNotEmpty()) {
                             activeDialog = ReadPanelDialog.Chapter
@@ -567,7 +816,7 @@ fun ComicReadScreen(
                 )
             }
         }
-        if (loading || size <= 0) {
+        if (loading || pageCount <= 0) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -654,6 +903,16 @@ fun ComicReadScreen(
 
         null -> Unit
     }
+}
+
+private fun ReaderPageItem.samePageAs(other: ReaderPageItem): Boolean = when {
+    this is ReaderPageItem.Image && other is ReaderPageItem.Image ->
+        chapterId == other.chapterId && pageIndexInChapter == other.pageIndexInChapter
+
+    this is ReaderPageItem.ChapterGap && other is ReaderPageItem.ChapterGap ->
+        finishedChapterId == other.finishedChapterId && nextChapterId == other.nextChapterId
+
+    else -> false
 }
 
 private enum class ReadPanelDialog {

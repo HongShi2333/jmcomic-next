@@ -263,6 +263,8 @@ private fun ReaderBarIcon(
 internal fun ReaderBottomBar(
     currentIndex: Int,
     pageCount: Int,
+    pageLabel: String,
+    positionKey: Any,
     readingMode: String,
     previousChapterEnabled: Boolean,
     nextChapterEnabled: Boolean,
@@ -280,15 +282,15 @@ internal fun ReaderBottomBar(
     val lastIndex = (pageCount - 1).coerceAtLeast(0)
     val safeIndex = currentIndex.coerceIn(0, lastIndex)
     val hapticFeedback = LocalHapticFeedback.current
-    var sliderValue by remember { mutableFloatStateOf(safeIndex.toFloat()) }
-    var scrubbing by remember { mutableStateOf(false) }
-    var lastHapticPage by remember { mutableIntStateOf(safeIndex) }
+    // 切换章节时重置滑块，避免沿用上一章的拖动位置。
+    var sliderValue by remember(positionKey) { mutableFloatStateOf(safeIndex.toFloat()) }
+    var scrubbing by remember(positionKey) { mutableStateOf(false) }
+    var lastHapticPage by remember(positionKey) { mutableIntStateOf(safeIndex) }
     // 拖动过程中不要被外部页码回写打断，松手后才重新对齐。
-    LaunchedEffect(safeIndex, pageCount) {
+    LaunchedEffect(positionKey, safeIndex, pageCount) {
         if (!scrubbing) sliderValue = safeIndex.toFloat()
     }
-    val sliderPage = sliderValue.roundToInt().coerceIn(0, lastIndex)
-    val sliderLabel = if (pageCount <= 0) "0 / 0" else "${sliderPage + 1} / $pageCount"
+
 
     Surface(color = ReaderBarColor, contentColor = ReaderBarContentColor) {
         Column(
@@ -335,7 +337,7 @@ internal fun ReaderBottomBar(
                     ),
                 )
                 Text(
-                    text = sliderLabel,
+                    text = pageLabel,
                     modifier = Modifier.width(64.dp),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -687,6 +689,48 @@ private fun Modifier.verticalSlider(): Modifier = this
             placeable.place(-placeable.width, 0)
         }
     }
+
+/** 章节之间的过渡页：显示已读完的章节与下一章名称。 */
+@Composable
+internal fun ChapterTransitionPage(
+    finishedLabel: String,
+    nextLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.background(Color.Black),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "已读完：",
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 14.sp,
+            )
+            Text(
+                text = finishedLabel,
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "下一章：",
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 14.sp,
+            )
+            Text(
+                text = nextLabel,
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
 
 @Composable
 internal fun ReaderTapZoneHints(
