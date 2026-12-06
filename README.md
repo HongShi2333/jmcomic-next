@@ -1,4 +1,4 @@
-# JMcomic Next（二改版）
+# JMcomic Next
 
 <img src=".\app\src\main\res\mipmap-hdpi\logo_round.webp" alt="logo" style="zoom:200%;" />
 
