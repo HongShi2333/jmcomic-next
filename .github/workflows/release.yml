@@ -72,12 +72,23 @@ jobs:
       - name: Generate release notes
         run: |
           TAG="${{ steps.version.outputs.tag }}"
-          PREV_TAG=$(git tag --sort=-version:refname | grep -v -F "$TAG" | head -n 1 || true)
-          if [ -n "$PREV_TAG" ]; then
-            RANGE="$PREV_TAG..HEAD"
-          else
-            RANGE="HEAD"
+          VERSION="${{ steps.version.outputs.name }}"
+
+          # 优先读取 CHANGELOG 中当前版本的段落，避免把历史提交全部塞进 Release。
+          CHANGES=$(awk -v ver="v${VERSION}" '
+            $0 ~ "^# " ver "[[:space:]]*$" { found = 1; next }
+            found && /^# v/ { exit }
+            found { print }
+          ' CHANGELOG)
+          if [ -z "$CHANGES" ]; then
+            PREV_TAG=$(git tag --sort=-version:refname | grep -v -F "$TAG" | head -n 1 || true)
+            if [ -n "$PREV_TAG" ]; then
+              CHANGES=$(git log -n 20 --no-merges --pretty=format:'- %s' "$PREV_TAG..HEAD")
+            else
+              CHANGES=$(git log -n 12 --no-merges --pretty=format:'- %s' HEAD)
+            fi
           fi
+
           {
             echo "## JMcomic Next $TAG"
             echo ""
@@ -85,7 +96,7 @@ jobs:
             echo ""
             echo "### 更新内容"
             echo ""
-            git log -n 40 --no-merges --pretty=format:'- %s' "$RANGE"
+            echo "$CHANGES"
             echo ""
             echo ""
             echo "### 构建信息"
