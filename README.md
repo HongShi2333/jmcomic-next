@@ -1,12 +1,18 @@
-# JMcomic Next
+# JMcomic Next（二改版）
 
 <img src=".\app\src\main\res\mipmap-hdpi\logo_round.webp" alt="logo" style="zoom:200%;" />
 
 #### ⚠️⚠️本项目含有NSFW内容，请酌情观看⚠️⚠️
 
-JMcomic Next 是一个基于 Kotlin、Jetpack Compose 与 Material 3 构建的 Android 漫画客户端。项目由 `Dedicatus546/jm-mobile` 二次开源整理而来，当前仓库在原项目基础上继续维护移动端界面、阅读体验、本地缓存、下载管理、PDF 导出与 AI 对话等功能。
+> **二改声明**
+>
+> 本仓库是 [HongShi2333/jmcomic-next](https://github.com/HongShi2333/jmcomic-next) 的**二次修改版本，并非原项目官方仓库**。
+> 原项目又基于 [Dedicatus546/jm-mobile](https://github.com/Dedicatus546/jm-mobile) 二次开源整理而来。
+> 本仓库的修改内容与方向见下方「[二次开源说明](#二次开源说明)」；上游问题仍建议优先反馈给原项目。
 
-本项目基于[Dedicatus546/jm-mobile](https://github.com/Dedicatus546/jm-mobile)魔改而来，使用[JUKOMU/JMComic-Api-Java](https://github.com/JUKOMU/JMComic-Api-Java)作为默认API
+JMcomic Next 是一个基于 Kotlin、Jetpack Compose 与 Material 3 构建的 Android 漫画客户端。本项目由 [FrandreJoestar](https://github.com/FrandreJoestar) 在原项目基础上继续维护移动端界面、阅读体验、本地收藏、本地缓存、下载管理、PDF 导出与 AI 对话等功能。
+
+本项目基于 [HongShi2333/jmcomic-next](https://github.com/HongShi2333/jmcomic-next) 二次修改，原项目基于 [Dedicatus546/jm-mobile](https://github.com/Dedicatus546/jm-mobile)；使用 [JUKOMU/JMComic-Api-Java](https://github.com/JUKOMU/JMComic-Api-Java) 作为默认 API。
 
 感谢[LINUX DO论坛](https://linux.do)以及对本项目提供大力支持的[RawChat团队](https://linux.do/u/RawChat)，没有各位的支持，这个项目不可能出现，由衷感谢各位！
 
@@ -43,7 +49,8 @@ Github提交issue的各位：[yinshu2002](https://github.com/yinshu2002)、[lyst
 - 首页推荐：展示轮播推荐内容，并提供常用页面入口。
 - 漫画搜索：支持关键词搜索、搜索结果列表、历史搜索记录与排序筛选。
 - 漫画详情：展示封面、标题、作者、标签、章节、评论、相关推荐与收藏状态。
-- 漫画阅读：支持滚动阅读和分页阅读，阅读页会按当前页前后范围预解码图片。
+- 漫画阅读：支持滚动阅读和分页阅读，支持在同一页面流中跨章节连续阅读，阅读页会按当前页前后范围预解码图片。
+- 本地收藏夹：支持多选收藏夹与本地 Room 存储，并与在线收藏一起在「我的收藏」中展示。
 - 图片解码：针对部分图片切片/扰乱规则，客户端会根据漫画 ID、页码和服务端参数还原图片。
 - 用户系统：支持登录、自动登录、签到、收藏列表、阅读历史与评论历史。
 - 评论功能：支持查看漫画评论、发表评论和回复评论。
@@ -83,14 +90,14 @@ Github提交issue的各位：[yinshu2002](https://github.com/yinshu2002)、[lyst
   - `minSdk 23`
 - Gradle Wrapper 已包含在仓库中，建议直接使用项目内的 `gradlew`。
 
-项目当前使用阿里云 Maven 镜像源，配置位于 `settings.gradle.kts`。如果你处在其他网络环境，也可以把仓库源改回 `google()`、`mavenCentral()` 和 `gradlePluginPortal()`。
+项目使用 `google()`、`mavenCentral()` 与 `gradlePluginPortal()` 作为依赖源，配置位于 `settings.gradle.kts`。
 
 ## 快速开始
 
 克隆仓库：
 
 ```bash
-git clone https://github.com/HongShi2333/jmcomic-next.git
+git clone https://github.com/FrandreJoestar/jmcomic-next.git
 cd jmcomic-next
 ```
 
@@ -134,7 +141,7 @@ gradlew.bat :app:compileDebugKotlin --console=plain
 | minSdk             | `23`                 |
 | targetSdk          | `35`                 |
 | compileSdk         | `36`                 |
-| 当前 versionName   | `1.1.2`              |
+| 当前 versionName   | `1.3.1`              |
 | License            | GPL-3.0              |
 
 `applicationId` 是安装到设备后的包名，`namespace` 是源码和资源生成使用的命名空间。当前 Kotlin 源码和资源引用依赖 `com.par9uet.jm`，不建议随意修改 `namespace`。
@@ -154,6 +161,7 @@ gradlew.bat :app:compileDebugKotlin --console=plain
 │   ├── libs.versions.toml            依赖与插件版本管理
 │   └── wrapper/                      Gradle Wrapper
 ├── readme-assets/                    README 截图资源
+├── .github/workflows/release.yml     GitHub Actions 自动构建与发布
 ├── CHANGELOG                         变更记录
 ├── LICENSE                           GPL-3.0 许可证
 ├── README.md                         项目说明
@@ -289,7 +297,13 @@ Composable Screen
 
 `SecureStorage` 对写入 SharedPreferences 的内容做统一序列化和加密处理。`CryptoManager` 优先使用 Android Keystore 的 AES/GCM 密钥；如果 Keystore 不可用，会退化为带 `plain:` 前缀的 Base64 明文编码，便于兼容异常设备。
 
-Room 数据库定义在 `database/AppDatabase.kt`，当前只包含 `DownloadComic` 一张表：
+Room 数据库定义在 `database/AppDatabase.kt`，当前版本为 v5，包含：
+
+- `download_comics`：下载任务与缓存信息。
+- `local_favorite_folders`：本地收藏夹。
+- `local_favorite_comics`：本地收藏关系，`comicId + folderId` 联合主键，支持同一部漫画加入多个收藏夹。
+
+`download_comics` 的主要字段：
 
 | 字段         | 说明                                                       |
 | ------------ | ---------------------------------------------------------- |
@@ -397,19 +411,14 @@ AI 对话相关代码位于 `AiChatRepository`、`AiChatStorage`、`AiChatViewMo
 
 ## 发布与版本
 
-版本信息位于 `version.properties`：
+版本信息位于 `version.properties`，修改后重新构建即可：
 
 ```properties
-VERSION_CODE=1.1.2
-VERSION_NAME=1.1.2
+VERSION_CODE=128
+VERSION_NAME=1.3.1
 ```
 
-`app/build.gradle.kts` 会读取该文件，并把 `VERSION_NAME` 作为 `versionName`。Android 的 `versionCode` 通常应为整数，如果构建工具对当前 `VERSION_CODE=1.1.2` 报错，建议改为类似下面的格式：
-
-```properties
-VERSION_CODE=112
-VERSION_NAME=1.1.2
-```
+`app/build.gradle.kts` 会读取该文件，并把 `VERSION_NAME` 作为 `versionName`、`VERSION_CODE` 作为 `versionCode`。
 
 Release 构建开启了混淆和资源压缩：
 
@@ -424,7 +433,22 @@ APK 输出文件名会带上版本号和 Git 短 hash：
 jm-mobile_v{versionName}_{gitHash}.apk
 ```
 
-仓库包含 GitHub Actions 发布流程 `.github/workflows/release.yml`，在推送 `v*.*.*` 标签时构建 Release APK 并创建草稿 Release。当前工作流里解码签名文件的文件名和 Gradle 参数中的文件名不一致：前者写入 `release-key.jks`，后者使用 `release.jks`。如果要启用自动发布，需要先统一这两个文件名，并配置对应的签名密钥 Secrets。
+仓库包含 GitHub Actions 工作流 `.github/workflows/release.yml`：
+
+- 推送 `v*` 标签或手动触发时，自动执行 `:app:assembleRelease`。
+- 自动读取 `version.properties` 生成 Release 说明，并上传 APK 到 Release 附件。
+- Release 说明会附带本次版本 commits、版本号、提交 hash 与安装说明。
+
+发布新版本时，先更新 `version.properties`，然后提交并推送版本标签：
+
+```bash
+git tag v1.3.1
+git push origin v1.3.1
+```
+
+也可以在 GitHub Actions 页面手动触发工作流，工作流会按当前 `version.properties` 创建或更新对应的 Release。
+
+当前 Release 构建仍使用 `debug` signingConfig，适合个人测试与侧载；如果需要正式分发，请在 `app/build.gradle.kts` 中配置自己的 release 签名，并在工作流中注入对应密钥。
 
 ## 开发说明
 
@@ -482,18 +506,24 @@ AI 对话依赖上游服务状态、Cookie 和设备标识。当前仓库中相�
 - `ComicService.collectComic()` 同时被 `collectComic()` 和 `unCollectComic()` 调用，取消收藏是否真正生效取决于上游接口行为。
 - `DownloadComic.status` 注释只写了 `pending || downloading || complete`，DAO 和 Worker 实际还会使用 `error`、`paused` 等状态，后续可统一为枚举或 sealed class。
 - `Coil` 磁盘缓存配置注释写的是 `200MB`，实际代码为 `1024L * 1024 * 1024`，即约 1GB。
-- `version.properties` 中的 `VERSION_CODE` 当前不是整数，如果构建时报版本号错误，需要按 Android 规范改为整数。
-- `.github/workflows/release.yml` 中签名文件名存在不一致，启用自动发布前需要修正。
 - Release 构建目前仍使用 debug signingConfig，正式分发前应改为 release 签名配置。
 
 ## 二次开源说明
 
-本项目基于 `Dedicatus546/jm-mobile` 继续整理和维护。当前仓库重点放在以下方向：
+本仓库是在 [HongShi2333/jmcomic-next](https://github.com/HongShi2333/jmcomic-next) 基础上的**二次修改版本**，原项目又基于 [Dedicatus546/jm-mobile](https://github.com/Dedicatus546/jm-mobile) 二次开源整理。本仓库不代表原项目官方，也不以上游名义发布。
+
+本仓库在上游基础上主要做了以下修改：
 
 - 统一 Compose 页面风格，使主要页面更接近 Material You 设计语言。
-- 修复阅读进度条、登录页、AI 对话解析、本地缓存详情等使用问题。
+- 重构阅读器菜单，加入阅读模式、亮度、设置等 Mihon 风格面板。
+- 支持跨章节连续阅读，可在同一页面流中前后滑动切换章节。
+- 新增纯本地收藏夹：支持多选收藏夹、本地 Room 存储，并与在线收藏一起在「我的收藏」中展示。
+- 修复阅读进度、页码滑块、阅读记录、登录预加载等问题。
+- 适配 JMComic-Api v1.1.13，并更新默认 API 线路。
 - 增加缓存漫画详情展示和 PDF 导出流程。
 - 支持 Android 6.0 及以上设备运行。
+
+如果问题来自上游原有实现，建议优先向原项目反馈；本仓库仅维护自身新增和修改的部分。
 
 ## 免责声明
 
@@ -503,4 +533,4 @@ AI 对话依赖上游服务状态、Cookie 和设备标识。当前仓库中相�
 
 ## License
 
-本项目遵循仓库中的 `LICENSE` 文件，许可证为 GPL-3.0。原项目版权和许可证信息请参考 `Dedicatus546/jm-mobile`。
+本项目遵循仓库中的 `LICENSE` 文件，许可证为 GPL-3.0。原项目版权和许可证信息请参考 [HongShi2333/jmcomic-next](https://github.com/HongShi2333/jmcomic-next) 与 [Dedicatus546/jm-mobile](https://github.com/Dedicatus546/jm-mobile)。

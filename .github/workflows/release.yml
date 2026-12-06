@@ -1,0 +1,117 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build release APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Read version
+        id: version
+        run: |
+          VERSION_NAME=$(grep '^VERSION_NAME=' version.properties | cut -d= -f2 | tr -d '\r')
+          VERSION_CODE=$(grep '^VERSION_CODE=' version.properties | cut -d= -f2 | tr -d '\r')
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Version: $VERSION_NAME ($VERSION_CODE)"
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --console=plain --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p release-assets
+          find app/build/outputs/apk/release -maxdepth 2 -name '*.apk' -exec cp {} release-assets/ \;
+          ls -lh release-assets
+
+      - name: Generate release notes
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          PREV_TAG=$(git tag --sort=-version:refname | grep -v -F "$TAG" | head -n 1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="$PREV_TAG..HEAD"
+          else
+            RANGE="HEAD"
+          fi
+          {
+            echo "## JMcomic Next $TAG"
+            echo ""
+            echo "> 本仓库是 [HongShi2333/jmcomic-next](https://github.com/HongShi2333/jmcomic-next) 的二次修改版本，原项目基于 [Dedicatus546/jm-mobile](https://github.com/Dedicatus546/jm-mobile)。"
+            echo ""
+            echo "### 更新内容"
+            echo ""
+            git log -n 40 --no-merges --pretty=format:'- %s' "$RANGE"
+            echo ""
+            echo ""
+            echo "### 构建信息"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 版本名 | \`${{ steps.version.outputs.name }}\` |"
+            echo "| 版本号 | \`${{ steps.version.outputs.code }}\` |"
+            echo "| 提交 | \`${GITHUB_SHA::7}\` |"
+            echo "| 最低系统 | Android 6.0 (API 23) |"
+            echo ""
+            echo "### 安装说明"
+            echo ""
+            echo "- 下载下方 APK 覆盖安装；如果签名变化，请先卸载旧版本。"
+            echo "- 当前 Release APK 使用 debug 签名，仅供测试与个人使用。"
+            echo ""
+            echo "### 免责声明"
+            echo ""
+            echo "本项目仅供学习、研究和技术交流使用，请遵守当地法律法规及相关服务条款。"
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: JMcomic Next ${{ steps.version.outputs.tag }}
+          body_path: release-notes.md
+          files: release-assets/*.apk
+          draft: false
+          prerelease: ${{ contains(steps.version.outputs.name, '-') }}
+          make_latest: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
