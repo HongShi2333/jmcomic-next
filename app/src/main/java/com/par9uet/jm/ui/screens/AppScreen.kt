@@ -72,6 +72,7 @@ fun AppScreen(
                 TabScreen(tabName = tabName)
             }
             composable("login") { LoginScreen() }
+            composable(route = "localFavorite") { LocalFavoriteScreen() }
             composable(route = "userCollectComic") { UserCollectComicScreen() }
             composable(route = "userHistoryComic") { UserHistoryComicScreen() }
             composable(route = "userHistoryComment") { UserHistoryCommentScreen() }

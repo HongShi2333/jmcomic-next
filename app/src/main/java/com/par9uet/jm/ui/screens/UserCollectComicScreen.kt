@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -75,6 +77,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -86,6 +89,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,17 +103,23 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import coil.ImageLoader
 import com.par9uet.jm.data.models.CollectComicOrderFilter
 import com.par9uet.jm.data.models.TagFilterLogic
+import com.par9uet.jm.database.model.LocalFavoriteComic
 import com.par9uet.jm.ui.components.Comic
 import com.par9uet.jm.ui.components.ComicPaginationBar
 import com.par9uet.jm.ui.components.ComicPagePreloadEffect
 import com.par9uet.jm.ui.components.ComicSkeleton
+import com.par9uet.jm.ui.components.CreateFolderDialog
 import com.par9uet.jm.ui.components.PullRefreshAndLoadMoreGrid
 import com.par9uet.jm.ui.components.rememberComicPageGridState
 import com.par9uet.jm.ui.components.adaptiveComicGridCells
 import com.par9uet.jm.ui.components.adaptiveDialogMaxHeight
 import com.par9uet.jm.ui.viewModel.UserViewModel
+import com.par9uet.jm.store.LocalFavoriteManager
 import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.store.UserManager
+import com.par9uet.jm.store.toComic
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import org.koin.compose.getKoin
 import org.koin.compose.viewmodel.koinActivityViewModel
 
@@ -176,6 +186,7 @@ fun UserCollectComicScreen(
     val collectComicLazyPagingItems = userViewModel.collectComicPager.collectAsLazyPagingItems()
     val pageState by userViewModel.collectPagination.state.collectAsState()
     val isLogin by userManager.isLoginState.collectAsState(false)
+    val loginCompleted by userManager.loginCompletedState.collectAsState(false)
     val order by userViewModel.collectComicOrder.collectAsState()
     val collectComicFilter by userViewModel.collectComicFilter.collectAsState()
     val tagCountMap by userViewModel.collectTagCounts.collectAsState()
@@ -186,6 +197,16 @@ fun UserCollectComicScreen(
     val folderList by userViewModel.folderList.collectAsState()
     val collectEditState by userViewModel.collectEditState.collectAsState()
     val localSetting by localSettingManager.localSettingState.collectAsState()
+    val localFavoriteManager: LocalFavoriteManager = getKoin().get()
+    val scope = rememberCoroutineScope()
+    val localFolders by localFavoriteManager.folders.collectAsState(initial = emptyList())
+    val allLocalComics by localFavoriteManager.allComics.collectAsState(initial = emptyList())
+    var selectedLocalFolderId by remember { mutableStateOf<Long?>(null) }
+    val localComicsFlow = remember(selectedLocalFolderId) {
+        selectedLocalFolderId?.let { localFavoriteManager.comicsInFolder(it) } ?: flowOf(emptyList())
+    }
+    val localComics by localComicsFlow.collectAsState(initial = emptyList())
+    val isLocalMode = selectedLocalFolderId != null
     val comicGridState = rememberComicPageGridState(pageState.page, Triple(order, collectComicFilter, selectedFolderId))
     var draftSelectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var draftSelectedRoles by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -204,6 +225,8 @@ fun UserCollectComicScreen(
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showMoveFolderDialog by remember { mutableStateOf(false) }
     var showDeleteCollectConfirmDialog by remember { mutableStateOf(false) }
+    var showCreateLocalFolderDialog by remember { mutableStateOf(false) }
+    var pendingLocalRemove by remember { mutableStateOf<LocalFavoriteComic?>(null) }
     var toolbarVisible by remember { mutableStateOf(true) }
     val toolbarScrollConnection = remember {
         object : NestedScrollConnection {
@@ -230,6 +253,18 @@ fun UserCollectComicScreen(
         collectComicLazyPagingItems.itemSnapshotList.filterNotNull().filter { it.id in collectEditState.selectedComicIds }
     }
 
+    LaunchedEffect(Unit) {
+        localFavoriteManager.ensureDefaultFolder()
+    }
+
+    // 本地收藏夹被删除后回到「本地收藏」聚合视图
+    LaunchedEffect(localFolders, selectedLocalFolderId) {
+        val id = selectedLocalFolderId ?: return@LaunchedEffect
+        if (id != LocalFavoriteManager.ALL_FOLDER_ID && localFolders.none { it.id == id }) {
+            selectedLocalFolderId = LocalFavoriteManager.ALL_FOLDER_ID
+        }
+    }
+
     // 当前激活的筛选项数量，用于在筛选按钮上展示
     val activeFilterCount = collectComicFilter.selectedTags.size +
         collectComicFilter.selectedRoles.size +
@@ -239,12 +274,12 @@ fun UserCollectComicScreen(
     val isCollectRefreshing = collectComicLazyPagingItems.loadState.refresh is LoadState.Loading
     ComicPagePreloadEffect(
         controller = userViewModel.collectPagination,
-        ready = isLogin && collectComicLazyPagingItems.itemCount > 0 &&
+        ready = !isLocalMode && isLogin && collectComicLazyPagingItems.itemCount > 0 &&
             collectComicLazyPagingItems.loadState.refresh is LoadState.NotLoading,
     )
 
-    LaunchedEffect(isLogin) {
-        if (isLogin) {
+    LaunchedEffect(isLogin, loginCompleted) {
+        if (isLogin && loginCompleted) {
             userViewModel.preloadFavorites(context, imageLoader, foreground = true)
         }
     }
@@ -254,7 +289,7 @@ fun UserCollectComicScreen(
         PullToRefreshBox(
             isRefreshing = isCollectRefreshing,
             state = collectPullRefreshState,
-            onRefresh = userViewModel::refreshCollectContent,
+            onRefresh = { if (!isLocalMode) userViewModel.refreshCollectContent() },
             modifier = Modifier.fillMaxSize(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -271,6 +306,7 @@ fun UserCollectComicScreen(
                                 modifier = Modifier.padding(vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                            if (!isLocalMode) {
                             // 顶部搜索栏 + 筛选按钮
                             Row(
                                 modifier = Modifier
@@ -350,6 +386,7 @@ fun UserCollectComicScreen(
                                     }
                                 }
                             }
+                            }
                                 // 收藏夹切换栏
                                 Row(
                                     modifier = Modifier
@@ -363,33 +400,63 @@ fun UserCollectComicScreen(
                                         key(folderId) {
                                             FolderChip(
                                                 folderName = folderName,
-                                                isSelected = selectedFolderId == folderId.toIntOrNull(),
+                                                isSelected = !isLocalMode && selectedFolderId == folderId.toIntOrNull(),
                                                 isAll = folderId == "0",
                                                 onClick = {
+                                                    selectedLocalFolderId = null
                                                     userViewModel.changeFolder(folderId.toIntOrNull() ?: 0)
                                                 }
                                             )
                                         }
                                     }
+                                    VerticalDivider(modifier = Modifier.height(24.dp))
+                                    FolderChip(
+                                        folderName = "本地收藏 ${allLocalComics.size}",
+                                        isSelected = selectedLocalFolderId == LocalFavoriteManager.ALL_FOLDER_ID,
+                                        isAll = true,
+                                        onClick = {
+                                            selectedLocalFolderId = LocalFavoriteManager.ALL_FOLDER_ID
+                                            userViewModel.clearCollectSelection()
+                                        }
+                                    )
+                                    localFolders.forEach { folder ->
+                                        key("local_${folder.id}") {
+                                            FolderChip(
+                                                folderName = folder.name,
+                                                isSelected = selectedLocalFolderId == folder.id,
+                                                isAll = false,
+                                                onClick = {
+                                                    selectedLocalFolderId = folder.id
+                                                    userViewModel.clearCollectSelection()
+                                                }
+                                            )
+                                        }
+                                    }
                                     FilledTonalIconButton(onClick = {
-                                        newFolderName = ""
-                                        showCreateFolderDialog = true
+                                        if (isLocalMode) {
+                                            showCreateLocalFolderDialog = true
+                                        } else {
+                                            newFolderName = ""
+                                            showCreateFolderDialog = true
+                                        }
                                     }, modifier = Modifier.size(40.dp)) {
                                         Icon(Icons.Rounded.Add, contentDescription = "新建收藏夹", modifier = Modifier.size(20.dp))
                                     }
-                                    FilledTonalIconButton(
-                                        onClick = { showFolderManageSheet = true },
-                                        modifier = Modifier.size(40.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.Folder, contentDescription = "管理收藏夹", modifier = Modifier.size(20.dp))
+                                    if (!isLocalMode) {
+                                        FilledTonalIconButton(
+                                            onClick = { showFolderManageSheet = true },
+                                            modifier = Modifier.size(40.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.Folder, contentDescription = "管理收藏夹", modifier = Modifier.size(20.dp))
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    // 排序：Material 3 单选 SegmentedButton
+                    // 排序：Material 3 单选 SegmentedButton（仅在线收藏可用）
                     AnimatedVisibility(
-                        visible = toolbarVisible,
+                        visible = toolbarVisible && !isLocalMode,
                         enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
                         exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
                     ) {
@@ -425,7 +492,47 @@ fun UserCollectComicScreen(
                         }
                     }
 
-                if (isCollectRefreshing && collectComicLazyPagingItems.itemCount == 0) {
+                if (isLocalMode) {
+                    if (localComics.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(32.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bookmarks,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "该收藏夹暂无漫画",
+                                modifier = Modifier.padding(top = 12.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .nestedScroll(toolbarScrollConnection),
+                            columns = adaptiveComicGridCells(localSetting.collectGridColumns),
+                            contentPadding = PaddingValues(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Top),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            gridItems(localComics, key = { it.comicId }) { item ->
+                                Comic(
+                                    comic = item.toComic(),
+                                    onLongClick = { pendingLocalRemove = item },
+                                )
+                            }
+                        }
+                    }
+                } else if (isCollectRefreshing && collectComicLazyPagingItems.itemCount == 0) {
                     UserCollectComicSkeleton(
                         modifier = Modifier
                             .weight(1f)
@@ -478,9 +585,9 @@ fun UserCollectComicScreen(
         }
     }
 
-    // 编辑模式下的底部工具栏
+    // 编辑模式下的底部工具栏（仅在线收藏）
     val editBar: @Composable () -> Unit = {
-        if (collectEditState.editing) {
+        if (collectEditState.editing && !isLocalMode) {
             CollectEditBottomAppBar(
                 selectedCount = collectEditState.selectedComicIds.size,
                 onClose = userViewModel::clearCollectSelection,
@@ -802,6 +909,46 @@ fun UserCollectComicScreen(
                 showMoveFolderDialog = false
             },
             onDismiss = { showMoveFolderDialog = false }
+        )
+    }
+
+    if (showCreateLocalFolderDialog) {
+        CreateFolderDialog(
+            onDismiss = { showCreateLocalFolderDialog = false },
+            onCreate = { name ->
+                showCreateLocalFolderDialog = false
+                scope.launch {
+                    val id = localFavoriteManager.createFolder(name)
+                    if (id > 0) selectedLocalFolderId = id
+                }
+            },
+        )
+    }
+
+    pendingLocalRemove?.let { item ->
+        val folderName = localFolders.firstOrNull { it.id == selectedLocalFolderId }?.name
+        AlertDialog(
+            onDismissRequest = { pendingLocalRemove = null },
+            title = { Text("移出收藏") },
+            text = {
+                Text(
+                    if (folderName != null) "将「${item.name}」从「$folderName」移出？"
+                    else "将「${item.name}」从所有本地收藏夹移出？"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = item
+                    val folderId = selectedLocalFolderId ?: LocalFavoriteManager.ALL_FOLDER_ID
+                    pendingLocalRemove = null
+                    scope.launch {
+                        localFavoriteManager.removeFromFolder(target.comicId, folderId)
+                    }
+                }) { Text("移出", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLocalRemove = null }) { Text("取消") }
+            }
         )
     }
 }

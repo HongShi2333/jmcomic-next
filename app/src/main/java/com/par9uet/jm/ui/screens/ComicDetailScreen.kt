@@ -2,7 +2,6 @@ package com.par9uet.jm.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,9 +36,6 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.RemoveRedEye
-import androidx.compose.material.icons.rounded.Bookmarks
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -50,7 +45,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,7 +54,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -68,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,6 +77,7 @@ import androidx.compose.ui.unit.em
 import com.par9uet.jm.data.models.Comic
 import com.par9uet.jm.storage.ComicReadHistory
 import com.par9uet.jm.store.DownloadManager
+import com.par9uet.jm.store.LocalFavoriteManager
 import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.store.ReadHistoryManager
 import com.par9uet.jm.store.ToastManager
@@ -90,11 +85,13 @@ import com.par9uet.jm.store.UserManager
 import com.par9uet.jm.ui.components.AddTagToTemplateDialog
 import com.par9uet.jm.ui.components.ChapterMultiSelectDialog
 import com.par9uet.jm.ui.components.ComicCoverImage
+import com.par9uet.jm.ui.components.LocalFavoritePickerSheet
 import com.par9uet.jm.ui.components.copyComicText
 import com.par9uet.jm.ui.components.CopyableComicAuthor
 import com.par9uet.jm.ui.components.comicTagSearchRoute
 import com.par9uet.jm.ui.viewModel.ComicDetailViewModel
 import com.par9uet.jm.utils.shimmer
+import kotlinx.coroutines.launch
 import org.koin.compose.getKoin
 import org.koin.compose.viewmodel.koinActivityViewModel
 
@@ -505,14 +502,20 @@ fun ComicDetailScreen(
     readHistoryManager: ReadHistoryManager = getKoin().get(),
     localSettingManager: LocalSettingManager = getKoin().get(),
     downloadManager: DownloadManager = getKoin().get(),
-    userManager: UserManager = getKoin().get()
+    userManager: UserManager = getKoin().get(),
+    localFavoriteManager: LocalFavoriteManager = getKoin().get(),
 ) {
     val mainNavController = LocalMainNavController.current
     val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
     val comicDetailState by comicDetailViewModel.comicDetailState.collectAsState()
+    val onlineFolderList by comicDetailViewModel.folderList.collectAsState()
     val readHistory by readHistoryManager.readHistoryState.collectAsState()
     val localSetting by localSettingManager.localSettingState.collectAsState()
     val isLogin by userManager.isLoginState.collectAsState(false)
+    val isLocalFavoriteFlow = remember(id) { localFavoriteManager.isFavorite(id) }
+    val isLocalFavorite by isLocalFavoriteFlow.collectAsState(initial = false)
+    var showLocalFavoritePicker by remember(id) { mutableStateOf(false) }
     var showDownloadChapterDialog by remember { mutableStateOf(false) }
     var selectedChapterIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var tagToAdd by rememberSaveable(id) { mutableStateOf<String?>(null) }
@@ -644,6 +647,7 @@ fun ComicDetailScreen(
             val comic = comicDetailState.data ?: return@Scaffold
             ComicDetailBottomBar(
                 comic = comic,
+                isCollected = isLocalFavorite || comic.isCollect,
                 readHistoryManager = readHistoryManager,
                 readHistory = readHistory,
                 comicReadingMemoryEnabled = localSetting.comicReadingMemoryEnabled,
@@ -653,18 +657,8 @@ fun ComicDetailScreen(
                     }
                 },
                 onCollect = {
-                    requireLogin {
-                        if (comic.isCollect) {
-                            comicDetailViewModel.unCollect(comic.id)
-                        } else if (comicDetailViewModel.shouldShowFolderPicker()) {
-                            // 内置 API 模式：弹出收藏夹选择
-                            comicDetailViewModel.refreshFolderList()
-                            comicDetailViewModel.showFolderPicker()
-                        } else {
-                            // 网络 API 模式：直接收藏到默认夹
-                            comicDetailViewModel.collect(comic.id)
-                        }
-                    }
+                    comicDetailViewModel.refreshFolderList()
+                    showLocalFavoritePicker = true
                 },
                 onRelated = { mainNavController.navigate("comicRelate/${comic.id}") },
                 onComments = { mainNavController.navigate("comment/${comic.id}") },
@@ -805,105 +799,30 @@ fun ComicDetailScreen(
             }
         }
 
-        // 收藏夹选择弹窗（仅内置 API 模式）
-        val showFolderPicker by comicDetailViewModel.showFolderPicker.collectAsState()
-        val folderList by comicDetailViewModel.folderList.collectAsState()
-        if (showFolderPicker) {
-            FolderPickerSheet(
-                comicId = comic.id,
-                folderList = folderList,
-                onSelect = { folderId -> comicDetailViewModel.collectWithFolder(comic.id, folderId) },
-                onDismiss = { comicDetailViewModel.hideFolderPicker() }
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FolderPickerSheet(
-    comicId: Int,
-    folderList: Map<String, String>,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState()
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        dragHandle = {
-            Surface(
-                modifier = Modifier.padding(vertical = 10.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                shape = MaterialTheme.shapes.extraLarge,
-            ) { Box(Modifier.width(32.dp).height(4.dp)) }
-        },
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Surface(
-                    modifier = Modifier.size(44.dp),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ) {
-                    Icon(Icons.Rounded.Bookmarks, contentDescription = null, modifier = Modifier.padding(10.dp))
-                }
-                Column {
-                    Text("选择收藏夹", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text("收藏后仍可在收藏页移动位置", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.6f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            // "0"（全部）排第一，其余按原序
-            val sortedFolders = linkedMapOf<String, String>().apply {
-                folderList["0"]?.let { put("0", it) }
-                folderList.filterKeys { it != "0" }.forEach { (id, name) -> put(id, name) }
-                if (containsKey("0").not() && folderList.isNotEmpty()) {
-                    put("0", "\u5168\u90e8")
-                }
-            }
-            items(sortedFolders.size) { index ->
-                val entry = sortedFolders.entries.elementAt(index)
-                val selected = entry.key == "0"
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelect(entry.key) },
-                    shape = MaterialTheme.shapes.large,
-                    color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Surface(
-                            modifier = Modifier.size(38.dp),
-                            shape = MaterialTheme.shapes.medium,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        ) {
-                            Icon(
-                                if (entry.key == "0") Icons.Rounded.Bookmarks else Icons.Rounded.Folder,
-                                contentDescription = null,
-                                modifier = Modifier.padding(9.dp),
-                            )
-                        }
-                        Text(entry.value, modifier = Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyLarge)
-                        if (selected) Icon(Icons.Rounded.Check, contentDescription = "默认收藏夹", tint = MaterialTheme.colorScheme.primary)
+        // 收藏夹弹窗：同时展示在线收藏夹与本地收藏夹
+        if (showLocalFavoritePicker) {
+            LocalFavoritePickerSheet(
+                comic = comic,
+                onlineFolders = onlineFolderList,
+                onlineCollected = comic.isCollect,
+                localFavoriteManager = localFavoriteManager,
+                onCreateOnlineFolder = { comicDetailViewModel.createOnlineFolder(it) },
+                onConfirm = { localFolderIds, onlineFolderId ->
+                    scope.launch {
+                        localFavoriteManager.setFavoriteFolders(comic, localFolderIds)
                     }
-                }
-            }
+                    comicDetailViewModel.applyCollectSelection(
+                        comicId = comic.id,
+                        wasCollected = comic.isCollect,
+                        folderId = onlineFolderId,
+                    )
+                    toastManager.showAsync(
+                        if (localFolderIds.isEmpty() && onlineFolderId == null) "\u5df2\u53d6\u6d88\u6536\u85cf"
+                        else "\u6536\u85cf\u8bbe\u7f6e\u5df2\u66f4\u65b0"
+                    )
+                },
+                onDismiss = { showLocalFavoritePicker = false }
+            )
         }
     }
 }
@@ -911,6 +830,7 @@ private fun FolderPickerSheet(
 @Composable
 private fun ComicDetailBottomBar(
     comic: Comic,
+    isCollected: Boolean,
     readHistoryManager: ReadHistoryManager,
     readHistory: Map<Int, ComicReadHistory>,
     comicReadingMemoryEnabled: Boolean,
@@ -960,7 +880,7 @@ private fun ComicDetailBottomBar(
                         }
                     }
                     IconButton(onClick = onCollect, modifier = Modifier.size(actionButtonSize)) {
-                        if (comic.isCollect) {
+                        if (isCollected) {
                             Icon(Icons.Filled.Bookmark, contentDescription = "\u5df2\u6536\u85cf", tint = MaterialTheme.colorScheme.tertiary)
                         } else {
                             Icon(Icons.Filled.BookmarkBorder, contentDescription = "\u6536\u85cf")

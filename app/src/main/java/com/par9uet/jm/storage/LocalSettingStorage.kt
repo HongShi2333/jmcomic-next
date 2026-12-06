@@ -32,6 +32,21 @@ class LocalSettingStorage(
 ) {
     companion object {
         private const val STORAGE_KEY = "localSetting"
+
+        // 旧版默认 API 线路均已失效（首个默认线路返回 HTTP 500），启动时迁移到当前可用线路。
+        private val LEGACY_API_HOSTS = setOf(
+            "https://www.cdnhth.club",
+            "https://www.cdnmhwscc.vip",
+            "https://www.jmapiproxyxxx.vip",
+            "https://www.cdnxxx-proxy.xyz",
+            "https://www.jmeadpoolcdn.life",
+        )
+        private val DEFAULT_API_LIST = listOf(
+            "https://www.cdnutc.club",
+            "https://www.cdnutc.cc",
+            "https://www.cdngwc.net",
+            "https://www.cdngwc.club",
+        )
     }
 
     private var _state = MutableStateFlow<LocalSetting?>(null)
@@ -109,7 +124,12 @@ class LocalSettingStorage(
                 } else {
                     ""
                 }
+                val migratedApi = runCatching {
+                    saved.api.takeIf { it.isNotBlank() && it !in LEGACY_API_HOSTS }
+                }.getOrNull() ?: DEFAULT_API_LIST.first()
                 saved.copy(
+                    apiList = DEFAULT_API_LIST,
+                    api = migratedApi,
                     comicApiSourceList = listOf(
                         COMIC_API_SOURCE_BUILTIN,
                         COMIC_API_SOURCE_NETWORK,

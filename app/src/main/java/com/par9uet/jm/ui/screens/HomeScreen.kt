@@ -156,6 +156,7 @@ fun HomeScreen(
     val mainNavController = LocalMainNavController.current
     val homeComicState by comicViewModel.homeComicState.collectAsState()
     val isLogin by userManager.isLoginState.collectAsState(false)
+    val loginCompleted by userManager.loginCompletedState.collectAsState(false)
     val localSetting by localSettingManager.localSettingState.collectAsState()
     val context = LocalContext.current
     val imageLoader: ImageLoader = getKoin().get()
@@ -175,8 +176,8 @@ fun HomeScreen(
         comicViewModel.getHomeComic(forceRefresh = false)
     }
 
-    LaunchedEffect(isLogin, localSetting.comicApiSource) {
-        if (isLogin) {
+    LaunchedEffect(isLogin, loginCompleted, localSetting.comicApiSource) {
+        if (isLogin && loginCompleted) {
             userViewModel.preloadFavorites(
                 context, imageLoader,
                 homeReady = comicViewModel.homeComicState.map { it.list.isNotEmpty() || !it.isLoading },

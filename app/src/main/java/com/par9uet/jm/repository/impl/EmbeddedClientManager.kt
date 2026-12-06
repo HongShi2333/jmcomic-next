@@ -135,6 +135,10 @@ class EmbeddedClientManager(
                 isDaemon = true
                 start()
             }
+        } else {
+            // v1.1.13 起 JmApiClient 构造函数不再自动执行初始化（域名更新、探活、远端配置）。
+            // 未显式调用时域名管理器会停留在未初始化状态，所有请求都会一直等待。
+            jmClient.initializeAsync()
         }
 
         return jmClient

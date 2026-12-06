@@ -284,6 +284,66 @@ class ComicDetailViewModel(
         }
     }
 
+    /** 在收藏夹弹窗中创建在线收藏夹。 */
+    fun createOnlineFolder(name: String) {
+        viewModelScope.launch {
+            when (val data = comicRepository.createFavoriteFolder(name)) {
+                is NetWorkResult.Error -> toastManager.showAsync(data.message)
+                is NetWorkResult.Success -> {
+                    refreshFolderList()
+                    toastManager.showAsync("创建成功")
+                }
+            }
+        }
+    }
+
+    /**
+     * 应用收藏夹弹窗的选择结果。
+     * [folderId] 为 null 表示取消在线收藏；否则收藏/移动到该在线收藏夹。
+     */
+    fun applyCollectSelection(comicId: Int, wasCollected: Boolean, folderId: String?) {
+        viewModelScope.launch {
+            _collectComicState.update { it.copy(isLoading = true, isError = false, errorMsg = "") }
+            var collected = wasCollected
+            if (folderId == null) {
+                if (wasCollected) {
+                    when (val result = comicRepository.unCollectComic(comicId)) {
+                        is NetWorkResult.Error -> toastManager.showAsync(result.message)
+                        is NetWorkResult.Success -> collected = false
+                    }
+                }
+            } else {
+                if (!wasCollected) {
+                    when (val result = comicRepository.collectComic(comicId)) {
+                        is NetWorkResult.Error -> {
+                            toastManager.showAsync(result.message)
+                            _collectComicState.update {
+                                it.copy(isError = true, errorMsg = result.message, isLoading = false)
+                            }
+                            return@launch
+                        }
+                        is NetWorkResult.Success -> collected = true
+                    }
+                }
+                if (folderId != "0") {
+                    when (val move = comicRepository.moveComicToFolder(comicId, folderId)) {
+                        is NetWorkResult.Error -> toastManager.showAsync("移动收藏夹失败：${move.message}")
+                        is NetWorkResult.Success -> Unit
+                    }
+                }
+            }
+            _comicDetailState.update { state ->
+                val currentData = state.data
+                if (currentData != null) {
+                    state.copy(data = currentData.copy(isCollect = collected))
+                } else {
+                    state
+                }
+            }
+            _collectComicState.update { it.copy(isLoading = false) }
+        }
+    }
+
     fun reset(id: Int?) {
         if (id != null && id == _comicDetailState.value.data?.id) {
             return

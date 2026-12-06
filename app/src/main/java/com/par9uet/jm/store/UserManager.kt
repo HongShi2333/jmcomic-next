@@ -27,6 +27,10 @@ class UserManager(
 
     val isLoginState = _userState.map { (it.data?.id ?: 0) > 0 }
 
+    // 本地用户信息会在自动登录前先恢复，收藏等接口必须等登录流程结束再请求。
+    private val _loginCompletedState = MutableStateFlow(false)
+    val loginCompletedState = _loginCompletedState.asStateFlow()
+
     private val appTaskInfo = AppTaskInfo(
         taskName = "加载上次退出前保存的用户信息",
         sort = 4,
@@ -39,6 +43,7 @@ class UserManager(
             )
         }
         userStorage.set(user)
+        _loginCompletedState.value = true
     }
 
     fun clearUser() {
@@ -50,9 +55,11 @@ class UserManager(
         retrofit.clearCookie()
         userStorage.remove()
         cookieStorage.remove()
+        _loginCompletedState.value = false
     }
 
     suspend fun autoLogin(username: String, password: String) {
+        _loginCompletedState.value = false
         _userState.update {
             it.copy(
                 isLoading = true,
@@ -62,6 +69,7 @@ class UserManager(
         }
         when (val data = userRepository.login(username, password)) {
             is NetWorkResult.Error -> {
+                log("自动登录失败：${data.message}")
                 _userState.update {
                     it.copy(
                         isError = true,
@@ -83,6 +91,7 @@ class UserManager(
                 isLoading = false
             )
         }
+        _loginCompletedState.value = true
     }
 
     override suspend fun init() {
