@@ -12,6 +12,7 @@ import kotlinx.coroutines.ensureActive
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import retrofit2.HttpException as RetrofitHttpException
 
 open class BaseRepository(
     private val initManager: InitManager
@@ -53,23 +54,45 @@ open class BaseRepository(
      */
     protected suspend fun <T> retryNetworkRequest(
         operation: String,
+        shouldRetry: (NetWorkResult.Error) -> Boolean = { true },
         request: suspend () -> NetWorkResult<T>,
     ): NetWorkResult<T> {
         var lastError: NetWorkResult.Error? = null
+        var lastThrown: Exception? = null
         repeat(AUTO_RETRY_COUNT + 1) { attempt ->
             currentCoroutineContext().ensureActive()
+            var thrownThisAttempt: Exception? = null
             val result = try {
                 request()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                thrownThisAttempt = e
                 NetWorkResult.Error(e.message ?: "${operation}请求失败")
             }
+            lastThrown = thrownThisAttempt
 
             when (result) {
                 is NetWorkResult.Success -> return result
                 is NetWorkResult.Error -> {
                     lastError = result
+                    if (attempt < AUTO_RETRY_COUNT && !shouldRetry(result)) {
+                        thrownThisAttempt?.let {
+                            logError(
+                                this::class.java.simpleName,
+                                "$operation 第${attempt + 1}次请求抛出不可重试异常",
+                                it,
+                            )
+                        }
+                        logError(
+                            this::class.java.simpleName,
+                            "$operation 返回不可重试错误，停止重复请求：${result.message}",
+                        )
+                        return NetWorkResult.Error(
+                            message = "${operation}失败，已停止自动重试：${result.message}",
+                            code = result.code,
+                        )
+                    }
                     if (attempt < AUTO_RETRY_COUNT) {
                         currentCoroutineContext().ensureActive()
                         val retryNumber = attempt + 1
@@ -83,6 +106,13 @@ open class BaseRepository(
             }
         }
 
+        lastThrown?.let {
+            logError(
+                this::class.java.simpleName,
+                "$operation 完成 ${AUTO_RETRY_COUNT + 1} 次尝试后仍抛出异常",
+                it,
+            )
+        }
         val error = lastError
         return NetWorkResult.Error(
             message = "${operation}失败，已自动重试${AUTO_RETRY_COUNT}次，请手动重试" +
@@ -92,7 +122,11 @@ open class BaseRepository(
     }
 
     private fun handleException(e: Exception): NetWorkResult.Error {
-        logError(this::class.java.simpleName, "请求异常: ${e.stackTraceToString()}")
+        logError(
+            this::class.java.simpleName,
+            "请求异常 type=${e.javaClass.name} message=${e.message ?: "<no message>"}",
+            e,
+        )
         return when (e) {
             is SocketTimeoutException -> NetWorkResult.Error("网络连接超时")
             is ConnectException -> NetWorkResult.Error("网络连接失败")
@@ -103,6 +137,27 @@ open class BaseRepository(
                     else -> "网络错误：${e.response.code}"
                 }
                 NetWorkResult.Error(errMsg)
+            }
+            is RetrofitHttpException -> {
+                val response = e.response()
+                val request = response?.raw()?.request
+                val errorBody = runCatching { response?.errorBody()?.string() }
+                    .getOrNull()
+                    ?.replace(Regex("\\s+"), " ")
+                    ?.take(600)
+                val requestId = response?.headers()?.let { headers ->
+                    headers["x-request-id"] ?: headers["cf-ray"]
+                }
+                logError(
+                    this::class.java.simpleName,
+                    "Retrofit HTTP failure: code=${response?.code()}, method=${request?.method}, " +
+                        "path=${request?.url?.encodedPath}, contentType=${response?.headers()?.get("Content-Type")}, " +
+                        "requestId=${requestId ?: "n/a"}, errorBody=${errorBody ?: "<empty>"}",
+                )
+                NetWorkResult.Error(
+                    "网络错误：HTTP ${response?.code() ?: "unknown"}" +
+                        errorBody?.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
+                )
             }
 
             else -> NetWorkResult.Error(

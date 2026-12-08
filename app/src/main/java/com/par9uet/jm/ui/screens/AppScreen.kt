@@ -75,8 +75,11 @@ fun AppScreen(
             composable(route = "userCollectComic") { UserCollectComicScreen() }
             composable(route = "userHistoryComic") { UserHistoryComicScreen() }
             composable(route = "userHistoryComment") { UserHistoryCommentScreen() }
+            composable(route = "readingPreference") { ReadingPreferenceScreen() }
+            composable(route = "recommendationFeedback") { ReadingPreferenceScreen(initialTab = 2) }
             composable(route = "appLocalSetting") { LocalSettingScreen() }
             composable(route = "dohSetting") { DohSettingScreen() }
+            composable(route = "comicApiSetting") { ComicApiSettingScreen() }
             composable(route = "appLockSetting") { AppLockSettingScreen() }
             composable(route = "colorPalette") { ColorPaletteScreen() }
             composable(route = "blockedTags") { BlockedTagsScreen() }

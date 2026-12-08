@@ -54,7 +54,7 @@ data class UserCollectComicListResponse(
                     .filter { title -> title.isNotBlank() }
                     .distinct(),
                 isLike = false,
-                isCollect = false,
+                isCollect = true,
                 relateComicList = listOf(),
                 comicChapterList = listOf(),
                 coverUrl = it.image,

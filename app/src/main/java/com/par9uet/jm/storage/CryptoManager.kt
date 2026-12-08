@@ -4,6 +4,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.annotation.RequiresApi
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -28,6 +29,7 @@ class CryptoManager {
         }
     }.getOrNull()
 
+    @RequiresApi(23)
     private fun getSecretKey(): SecretKey? {
         val store = keyStore ?: return null
         val existingKey = runCatching {
@@ -100,6 +102,7 @@ class CryptoManager {
     }
 
     private fun decryptWithKeyStore(encryptedData: String, ivAtStart: Boolean): String? {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.M) return null
         return runCatching {
             val data = Base64.decode(encryptedData, Base64.NO_WRAP)
             if (data.size <= GCM_IV_SIZE_BYTES) {

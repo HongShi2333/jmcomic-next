@@ -1,6 +1,7 @@
 package com.par9uet.jm.repository
 
 import com.par9uet.jm.data.models.CollectComicOrderFilter
+import com.par9uet.jm.data.models.TrackingComicPage
 import com.par9uet.jm.retrofit.model.LoginResponse
 import com.par9uet.jm.retrofit.model.NetWorkResult
 import com.par9uet.jm.retrofit.model.SignInDataResponse
@@ -17,8 +18,24 @@ interface UserRepository {
         folderId: Int = 0,
         enrichTags: Boolean = false,
     ): NetWorkResult<UserCollectComicListResponse>
+    fun invalidateCollectComicListCache() = Unit
 
-    suspend fun getHistoryComicList(page: Int = 1): NetWorkResult<UserHistoryComicListResponse>
+    suspend fun getBackgroundCollectComicList(
+        page: Int = 1,
+        order: CollectComicOrderFilter = CollectComicOrderFilter.COLLECT_TIME,
+        folderId: Int = 0,
+        enrichTags: Boolean = false,
+    ): NetWorkResult<UserCollectComicListResponse> =
+        getCollectComicList(page, order, folderId, enrichTags)
+
+    suspend fun getTrackingComicList(page: Int = 1): NetWorkResult<TrackingComicPage>
+    suspend fun getBackgroundTrackingComicList(page: Int = 1): NetWorkResult<TrackingComicPage> =
+        getTrackingComicList(page)
+    suspend fun getComicTrackingStatus(comicId: Int): NetWorkResult<Boolean>
+    suspend fun setComicTracking(comicId: Int, tracking: Boolean): NetWorkResult<Boolean>
+    suspend fun toggleComicTracking(comicId: Int): NetWorkResult<Boolean>
+
+    suspend fun getHistoryComicList(): NetWorkResult<UserHistoryComicListResponse>
     suspend fun deleteHistoryComic(id: Int): NetWorkResult<Unit>
     suspend fun getHistoryCommentList(
         page: Int = 1,

@@ -10,6 +10,8 @@ import com.par9uet.jm.data.models.ComicSearchRequest
 import com.par9uet.jm.repository.BaseRepository
 import com.par9uet.jm.repository.ComicRepository
 import com.par9uet.jm.repository.buildDiverseHomeCategory
+import com.par9uet.jm.repository.rankPersonalizedTagResults
+import com.par9uet.jm.data.models.MAX_RECOMMENDATION_TAG_COUNT
 import com.par9uet.jm.retrofit.model.CollectComicResponse
 import com.par9uet.jm.retrofit.model.ComicDetailRelatedListItemResponse
 import com.par9uet.jm.retrofit.model.ComicDetailResponse
@@ -23,7 +25,7 @@ import com.par9uet.jm.retrofit.model.LikeComicResponse
 import com.par9uet.jm.retrofit.model.NetWorkResult
 import com.par9uet.jm.retrofit.model.WeekRecommendComicResponse
 import com.par9uet.jm.retrofit.model.WeekResponse
-import com.par9uet.jm.retrofit.parseHtml
+import com.par9uet.jm.retrofit.parseHtmlDetailed
 import com.par9uet.jm.retrofit.parseRange
 import com.par9uet.jm.retrofit.parseSpeed
 import com.par9uet.jm.retrofit.service.ComicService
@@ -31,6 +33,7 @@ import com.par9uet.jm.storage.CookieStorage
 import com.par9uet.jm.store.InitManager
 import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.network.DohManager
+import com.par9uet.jm.network.BackgroundApiRequest
 import com.par9uet.jm.network.TimedComicWebSearch
 import com.par9uet.jm.store.RemoteSettingManager
 import com.par9uet.jm.utils.applyTlsCompat
@@ -63,17 +66,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import android.os.Build
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 
@@ -106,6 +113,8 @@ class ComicRepositoryImpl(
         private val comicPicListInFlight = mutableMapOf<String, CompletableDeferred<NetWorkResult<ComicPicListResponse>>>()
         private const val COMIC_PIC_LIST_CACHE_TTL_MS = 5 * 60 * 1000L
         private const val COMIC_PIC_LIST_CACHE_MAX_ENTRIES = 16
+        private const val MAX_PERSONALIZED_HOME_CANDIDATES =
+            MAX_RECOMMENDATION_TAG_COUNT * 80
     }
 
     private data class TimedComicPicList(
@@ -124,6 +133,9 @@ class ComicRepositoryImpl(
     }
 
     private val timedWebSearch by lazy { TimedComicWebSearch(cleanHttpClient) }
+    // A canceled UI refresh may still be inside a blocking JM SDK call. Serialize
+    // recommendation batches so rapid refreshes cannot leave overlapping bursts.
+    private val personalizedRecommendationMutex = Mutex()
 
     private fun fixImageUrl(url: String): String {
         // 库的 buildImageList 会将域名前缀拼接到 filename 前。
@@ -161,13 +173,23 @@ class ComicRepositoryImpl(
             .build()
     }
 
-    override suspend fun getComicDetail(id: Int): NetWorkResult<ComicDetailResponse> {
-        return retryNetworkRequest("漫画详情") {
+    override suspend fun getComicDetail(id: Int): NetWorkResult<ComicDetailResponse> =
+        getComicDetail(id, backgroundTraffic = false)
+
+    override suspend fun getComicDetail(
+        id: Int,
+        backgroundTraffic: Boolean,
+    ): NetWorkResult<ComicDetailResponse> {
+        return retryNetworkRequest("漫画详情", shouldRetry = { !useEmbeddedApi() }) {
             if (useEmbeddedApi()) {
-                getComicDetailFromEmbeddedApi(id)
+                getComicDetailFromEmbeddedApi(id, backgroundTraffic)
             } else {
                 safeApiCall {
-                    service.getComicDetail(id)
+                    if (backgroundTraffic) {
+                        service.getBackgroundComicDetail(id, BackgroundApiRequest())
+                    } else {
+                        service.getComicDetail(id)
+                    }
                 }
             }
         }
@@ -234,14 +256,212 @@ class ComicRepositoryImpl(
     override suspend fun getHomeSwiperComicList(
         onFirstContent: (List<HomeSwiperComicListItemResponse>) -> Unit,
     ): NetWorkResult<List<HomeSwiperComicListItemResponse>> {
-        return retryNetworkRequest("首页漫画") {
+        return retryNetworkRequest("首页漫画", shouldRetry = { !useEmbeddedApi() }) {
             if (useEmbeddedApi()) {
                 getHomeSwiperComicListFromEmbeddedApi(onFirstContent)
             } else {
-                safeApiCall {
-                    service.getHomeSwiperComicList()
+                coroutineScope {
+                    val hotCategoriesJob = async { getHomeHotCategories() }
+                    val regularCategoriesJob = async {
+                        safeApiCall {
+                            service.getBackgroundHomeSwiperComicList(BackgroundApiRequest())
+                        }
+                    }
+                    val hotCategories = hotCategoriesJob.await()
+                    if (hotCategories.isNotEmpty()) onFirstContent(hotCategories)
+                    when (val result = regularCategoriesJob.await()) {
+                        is NetWorkResult.Error -> result
+                        is NetWorkResult.Success -> {
+                            val allCategories = (
+                                hotCategories +
+                                    result.data.filterNot { item ->
+                                        item.id in setOf("builtin_week_hot", "builtin_month_hot")
+                                    }
+                                ).distinctBy { it.id }
+                            onFirstContent(allCategories)
+                            NetWorkResult.Success(allCategories)
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    override suspend fun getHomeHotCategories(): List<HomeSwiperComicListItemResponse> =
+        withContext(Dispatchers.IO) {
+            try {
+                val client = getEmbeddedClient()
+                coroutineScope {
+                    val hotSlots = Semaphore(2)
+                    val week = async {
+                        hotSlots.withPermit {
+                            embeddedClientManager.withBackgroundTraffic {
+                                client.getCategories(
+                                    SearchQuery.Builder()
+                                        .orderBy(OrderBy.MOST_LIKED)
+                                        .time(TimeOption.WEEK)
+                                        .page(1)
+                                        .build()
+                                ).content().orEmpty().map { it.toHomeListItem() }
+                            }
+                        }
+                    }
+                    val month = async {
+                        hotSlots.withPermit {
+                            embeddedClientManager.withBackgroundTraffic {
+                                client.getCategories(
+                                    SearchQuery.Builder()
+                                        .orderBy(OrderBy.MOST_LIKED)
+                                        .time(TimeOption.MONTH)
+                                        .page(1)
+                                        .build()
+                                ).content().orEmpty().map { it.toHomeListItem() }
+                            }
+                        }
+                    }
+                    listOf(
+                        HomeSwiperComicListItemResponse(
+                            "builtin_week_hot",
+                            "本周热门",
+                            "builtin_week_hot",
+                            "builtin",
+                            "",
+                            week.await(),
+                        ),
+                        HomeSwiperComicListItemResponse(
+                            "builtin_month_hot",
+                            "本月热门",
+                            "builtin_month_hot",
+                            "builtin",
+                            "",
+                            month.await(),
+                        ),
+                    ).filter { it.content.isNotEmpty() }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                logError("ComicRepositoryImpl", "加载首页周期热门失败：${error.message}")
+                emptyList()
+            }
+        }
+
+    override suspend fun getRandomHomeRecommendations(): List<com.par9uet.jm.data.models.Comic> =
+        withContext(Dispatchers.IO) {
+            val items = withEmbeddedClient(backgroundTraffic = true) { client ->
+                client.getRandomRecommend().orEmpty().map { it.toHomeListItem() }
+            }
+            HomeSwiperComicListItemResponse("random", "随机推荐", "random", "builtin", "", items)
+                .toHomeComicSwiperItem().list.distinctBy { it.id }.shuffled()
+        }
+
+    override suspend fun getPersonalizedHomeRecommendations(
+        tags: List<String>,
+        page: Int,
+    ): List<com.par9uet.jm.data.models.Comic> =
+        getPersonalizedHomeRecommendations(tags, page, emptyMap()) {}
+
+    override suspend fun getPersonalizedHomeRecommendations(
+        tags: List<String>,
+        page: Int,
+        onPartialResult: (List<com.par9uet.jm.data.models.Comic>) -> Unit,
+    ): List<com.par9uet.jm.data.models.Comic> =
+        getPersonalizedHomeRecommendations(tags, page, emptyMap(), onPartialResult)
+
+    override suspend fun getPersonalizedHomeRecommendations(
+        tags: List<String>,
+        page: Int,
+        tagWeights: Map<String, Float>,
+        onPartialResult: (List<com.par9uet.jm.data.models.Comic>) -> Unit,
+    ): List<com.par9uet.jm.data.models.Comic> {
+        personalizedRecommendationMutex.lock()
+        try {
+            return coroutineScope {
+                // Leave one background lane for hot/latest homepage requests;
+                // so tag requests do not flood the same API host.
+                val slots = Semaphore(if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.M) 1 else 2)
+                val orderedTags = tags.asSequence()
+                    .map(String::trim)
+                    .filter(String::isNotBlank)
+                    .distinctBy(String::lowercase)
+                    .take(MAX_RECOMMENDATION_TAG_COUNT)
+                    .toList()
+                if (orderedTags.isEmpty()) return@coroutineScope emptyList()
+
+                val resultsByTag = orderedTags
+                    .map { it to emptyList<com.par9uet.jm.data.models.Comic>() }
+                    .toMutableList()
+                val completedResults =
+                    Channel<Pair<Int, List<com.par9uet.jm.data.models.Comic>>>(orderedTags.size)
+                val jobs = orderedTags.mapIndexed { index, tag ->
+                    async(Dispatchers.IO) {
+                        val requestStartedAt = System.nanoTime()
+                        val comics = try {
+                            slots.withPermit {
+                                suspend fun searchTag(requestPage: Int) = getComicListWithMainTag(
+                                    page = requestPage,
+                                    order = ComicSearchOrderFilter.MOST_LIKE_COUNT,
+                                    searchContent = tag,
+                                    mainTag = SearchMainTag.TAG.value,
+                                    backgroundTraffic = true,
+                                )
+                                val first = searchTag(page.coerceAtLeast(1))
+                                val result = if (page > 1 && first is NetWorkResult.Success &&
+                                    first.data.content.isEmpty()
+                                ) searchTag(1) else first
+                                when (result) {
+                                    is NetWorkResult.Success -> result.data.toComicList().shuffled().map { comic ->
+                                        // Search endpoints may omit tags; retain the tag that
+                                        // produced this result so weighting/feedback stay accurate.
+                                        comic.copy(tagList = (comic.tagList + tag).distinct())
+                                    }
+                                    is NetWorkResult.Error -> {
+                                        logError(
+                                            "ComicRepositoryImpl",
+                                            "个性化标签 [$tag] 推荐加载失败：${result.message}",
+                                        )
+                                        emptyList()
+                                    }
+                                }
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            logError(
+                                "ComicRepositoryImpl",
+                                "个性化标签 [$tag] 推荐异常 ${error.javaClass.simpleName}: ${error.message}",
+                            )
+                            emptyList()
+                        }
+                        log(
+                            "ComicRepositoryImpl",
+                            "个性推荐标签请求完成：序号=${index + 1}/${orderedTags.size}, " +
+                                "结果数=${comics.size}, 耗时=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartedAt)}ms",
+                        )
+                        completedResults.send(index to comics)
+                    }
+                }.toList()
+
+                repeat(orderedTags.size) {
+                    val (index, comics) = completedResults.receive()
+                    resultsByTag[index] = orderedTags[index] to comics
+                    val partial = rankPersonalizedTagResults(
+                        tagResults = resultsByTag,
+                        maxItems = MAX_PERSONALIZED_HOME_CANDIDATES,
+                        tagWeights = tagWeights,
+                    )
+                    if (partial.isNotEmpty()) onPartialResult(partial)
+                }
+                jobs.awaitAll()
+                completedResults.close()
+                rankPersonalizedTagResults(
+                    tagResults = resultsByTag,
+                    maxItems = MAX_PERSONALIZED_HOME_CANDIDATES,
+                    tagWeights = tagWeights,
+                )
+            }
+        } finally {
+            personalizedRecommendationMutex.unlock()
         }
     }
 
@@ -268,7 +488,23 @@ class ComicRepositoryImpl(
         if (existingRequest != null) return existingRequest.await()
 
         try {
-            val result = retryNetworkRequest("章节图片列表") {
+            val result = retryNetworkRequest(
+                operation = "章节图片列表",
+                shouldRetry = { error ->
+                    if (useEmbeddedApi()) {
+                        // The embedded branch already rotates through a bounded
+                        // set of API domains and then tries the chapter HTML
+                        // route. Replaying that whole sequence three more times
+                        // made a missing chapter stall for minutes.
+                        false
+                    } else {
+                        val message = error.message
+                        !Regex("""HTTP (?:403|404|429|451|5\d\d)\b""").containsMatchIn(message) &&
+                            !Regex("""markers=[^;]*(?:cloudflare|forbidden|captcha)""", RegexOption.IGNORE_CASE)
+                                .containsMatchIn(message)
+                    }
+                },
+            ) {
                 try {
                     if (useEmbeddedApi()) {
                         val embeddedResult = getComicPicListFromEmbeddedApi(id)
@@ -280,7 +516,18 @@ class ComicRepositoryImpl(
                             // the chapter-specific network endpoint as a compatibility path;
                             // this is still keyed by the selected chapter id and cannot reuse
                             // the album's first chapter.
-                            getComicPicListFromNetworkApi(id, shunt)
+                            when (val htmlResult = getComicPicListFromNetworkApi(id, shunt)) {
+                                is NetWorkResult.Success -> htmlResult
+                                is NetWorkResult.Error -> {
+                                    val embeddedError =
+                                        (embeddedResult as? NetWorkResult.Error)?.message
+                                            ?: "内置 API 未返回章节图片"
+                                    NetWorkResult.Error(
+                                        "章节 $id 的内置 API 与 HTML 模板线路均失败。" +
+                                            " 内置 API：$embeddedError；HTML线路：${htmlResult.message}"
+                                    )
+                                }
+                            }
                         }
                     } else {
                         getComicPicListFromNetworkApi(id, shunt)
@@ -334,10 +581,30 @@ class ComicRepositoryImpl(
             is NetWorkResult.Success<String> -> {
                 val htmlStr = res.data
                 val pair = parseRange(htmlStr)
-                val imageList = parseHtml(htmlStr).map(::fixImageUrl)
+                val parsedHtml = parseHtmlDetailed(htmlStr)
+                val imageList = parsedHtml.imageUrls.map(::fixImageUrl)
                 if (imageList.isEmpty()) {
-                    NetWorkResult.Error("从 HTML 解析图片列表为空")
+                    val diagnostic =
+                        "章节ID=$id, 图片线路=$shunt, aid=${pair.first}, scrambleId=${pair.second}, ${parsedHtml.diagnostic}"
+                    logError("ComicRepositoryImpl", "章节图片 HTML 解析失败：$diagnostic")
+                    val blockedByServer = Regex(
+                        """markers=[^;]*(?:cloudflare|forbidden|captcha)""",
+                        RegexOption.IGNORE_CASE,
+                    ).containsMatchIn(parsedHtml.diagnostic)
+                    val reason = if (blockedByServer) {
+                        "章节模板被网站安全验证或访问策略拒绝"
+                    } else {
+                        "章节图片页面结构无法解析"
+                    }
+                    NetWorkResult.Error("$reason：$diagnostic")
                 } else {
+                    if (pair.first == 0 || pair.second == 0) {
+                        logError(
+                            "ComicRepositoryImpl",
+                            "章节图片已解析但解码参数缺失：章节ID=$id, 图片线路=$shunt, " +
+                                "aid=${pair.first}, scrambleId=${pair.second}, ${parsedHtml.diagnostic}",
+                        )
+                    }
                     NetWorkResult.Success(
                         ComicPicListResponse(
                             list = imageList,
@@ -349,8 +616,14 @@ class ComicRepositoryImpl(
                 }
             }
 
-            else -> {
-                NetWorkResult.Error("从 HTML 解析图片列表失败")
+            is NetWorkResult.Error -> {
+                logError(
+                    "ComicRepositoryImpl",
+                    "章节图片模板请求失败：章节ID=$id, 图片线路=$shunt, detail=${res.message}",
+                )
+                NetWorkResult.Error(
+                    "章节图片模板请求失败（章节ID=$id，线路=$shunt）：${res.message}"
+                )
             }
         }
     }
@@ -368,6 +641,24 @@ class ComicRepositoryImpl(
         order: ComicSearchOrderFilter,
         searchContent: String,
         mainTag: Int,
+    ): NetWorkResult<ComicListResponse> =
+        getComicListWithMainTagInternal(page, order, searchContent, mainTag, backgroundTraffic = false)
+
+    private suspend fun getComicListWithMainTag(
+        page: Int,
+        order: ComicSearchOrderFilter,
+        searchContent: String,
+        mainTag: Int,
+        backgroundTraffic: Boolean,
+    ): NetWorkResult<ComicListResponse> =
+        getComicListWithMainTagInternal(page, order, searchContent, mainTag, backgroundTraffic)
+
+    private suspend fun getComicListWithMainTagInternal(
+        page: Int,
+        order: ComicSearchOrderFilter,
+        searchContent: String,
+        mainTag: Int,
+        backgroundTraffic: Boolean,
     ): NetWorkResult<ComicListResponse> {
         val request = ComicSearchRequest.from(searchContent, mainTag, order)
         if (request.usesWebTimeRanking) {
@@ -380,16 +671,42 @@ class ComicRepositoryImpl(
                 category = request.category,
             )
         }
-        return retryNetworkRequest("漫画列表") {
+        return retryNetworkRequest("漫画列表", shouldRetry = { !backgroundTraffic && !useEmbeddedApi() }) {
             if (useEmbeddedApi()) {
-                getComicListFromEmbeddedApi(page, order, searchContent, mainTag, request.category)
+                getComicListFromEmbeddedApi(
+                    page = page,
+                    order = order,
+                    searchContent = searchContent,
+                    mainTag = mainTag,
+                    category = request.category,
+                    backgroundTraffic = backgroundTraffic,
+                )
             } else {
                 safeApiCall {
                     if (request.category != null) {
-                        service.getComicCategoryRankList(
+                        if (backgroundTraffic) {
+                            service.getBackgroundComicCategoryRankList(
+                                page = page,
+                                order = "",
+                                category = request.category.apiValue,
+                                orderByTime = request.categoryOrder,
+                                backgroundRequest = BackgroundApiRequest(),
+                            )
+                        } else {
+                            service.getComicCategoryRankList(
+                                page = page,
+                                category = request.category.apiValue,
+                                orderByTime = request.categoryOrder,
+                            )
+                        }
+                    } else if (backgroundTraffic) {
+                        service.getBackgroundComicList(
                             page = page,
-                            category = request.category.apiValue,
-                            orderByTime = request.categoryOrder,
+                            order = request.order,
+                            searchContent = searchContent,
+                            mainTag = mainTag,
+                            time = request.time,
+                            backgroundRequest = BackgroundApiRequest(),
                         )
                     } else {
                         service.getComicList(
@@ -732,15 +1049,26 @@ class ComicRepositoryImpl(
 
     private fun getEmbeddedClient(): JmApiClient = embeddedClientManager.getClient()
 
-    private fun <T> withEmbeddedClient(block: (JmApiClient) -> T): T {
-        return block(getEmbeddedClient())
+    private fun <T> withEmbeddedClient(
+        backgroundTraffic: Boolean = false,
+        block: (JmApiClient) -> T,
+    ): T {
+        val client = getEmbeddedClient()
+        return if (backgroundTraffic) {
+            embeddedClientManager.withBackgroundTraffic { block(client) }
+        } else {
+            block(client)
+        }
     }
 
-    private suspend fun getComicDetailFromEmbeddedApi(id: Int): NetWorkResult<ComicDetailResponse> {
+    private suspend fun getComicDetailFromEmbeddedApi(
+        id: Int,
+        backgroundTraffic: Boolean,
+    ): NetWorkResult<ComicDetailResponse> {
         return withContext(Dispatchers.IO) {
             try {
                 currentCoroutineContext().ensureActive()
-                NetWorkResult.Success(withEmbeddedClient { client ->
+                NetWorkResult.Success(withEmbeddedClient(backgroundTraffic) { client ->
                     client.getAlbum(id.toString()).toComicDetailResponse()
                 })
             } catch (e: CancellationException) {
@@ -759,13 +1087,21 @@ class ComicRepositoryImpl(
                 currentCoroutineContext().ensureActive()
                 val client = getEmbeddedClient()
                 coroutineScope {
-                    val homeSlots = Semaphore(if (android.os.Build.VERSION.SDK_INT <= 23) 2 else 3)
+                    // Home category expansion is background traffic. Keep it to one
+                    // active request so recommendation + home work cannot consume
+                    // every slot of the shared API gate used by chapter reading.
+                    val homeSlots = Semaphore(1)
                     suspend fun loadCategoryPages(buildQuery: (Int) -> SearchQuery): List<HomeSwiperComicListItemResponse.ListItem> {
-                        return (1..2).flatMap { page ->
+                        // Home cards are locally paged; one remote page per
+                        // category is enough for the first screen. Fetching a
+                        // second page for every tab doubled startup API traffic.
+                        return (1..1).flatMap { page ->
                             try {
                                 homeSlots.withPermit {
                                     currentCoroutineContext().ensureActive()
-                                    client.getCategories(buildQuery(page)).content().orEmpty().map { it.toHomeListItem() }
+                                    embeddedClientManager.withBackgroundTraffic {
+                                        client.getCategories(buildQuery(page)).content().orEmpty().map { it.toHomeListItem() }
+                                    }
                                 }
                             } catch (e: CancellationException) {
                                 throw e
@@ -774,16 +1110,93 @@ class ComicRepositoryImpl(
                             }
                         }.distinctBy { it.id }
                     }
+                    // Give weekly/monthly hot lists the first API slots and publish
+                    // them as soon as both first pages are ready.
+                    val weekHotDeferred = async {
+                        try {
+                            val items = homeSlots.withPermit {
+                                embeddedClientManager.withBackgroundTraffic {
+                                    client.getCategories(
+                                        SearchQuery.Builder()
+                                            .orderBy(OrderBy.MOST_LIKED)
+                                            .time(TimeOption.WEEK)
+                                            .page(1)
+                                            .build()
+                                    ).content().orEmpty().map { it.toHomeListItem() }
+                                }
+                            }
+                            if (items.isNotEmpty()) {
+                                onFirstContent(
+                                    listOf(
+                                        HomeSwiperComicListItemResponse(
+                                            "builtin_week_hot", "本周热门", "builtin_week_hot", "builtin", "", items
+                                        )
+                                    )
+                                )
+                            }
+                            items
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            logError("ComicRepositoryImpl", "加载本周热门失败：${e.message}")
+                            emptyList()
+                        }
+                    }
+                    val monthHotDeferred = async {
+                        try {
+                            val items = homeSlots.withPermit {
+                                embeddedClientManager.withBackgroundTraffic {
+                                    client.getCategories(
+                                        SearchQuery.Builder()
+                                            .orderBy(OrderBy.MOST_LIKED)
+                                            .time(TimeOption.MONTH)
+                                            .page(1)
+                                            .build()
+                                    ).content().orEmpty().map { it.toHomeListItem() }
+                                }
+                            }
+                            if (items.isNotEmpty()) {
+                                onFirstContent(
+                                    listOf(
+                                        HomeSwiperComicListItemResponse(
+                                            "builtin_month_hot", "本月热门", "builtin_month_hot", "builtin", "", items
+                                        )
+                                    )
+                                )
+                            }
+                            items
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            logError("ComicRepositoryImpl", "加载本月热门失败：${e.message}")
+                            emptyList()
+                        }
+                    }
+                    val hotCategories = listOf(
+                        HomeSwiperComicListItemResponse(
+                            "builtin_week_hot", "本周热门", "builtin_week_hot", "builtin", "",
+                            weekHotDeferred.await(),
+                        ),
+                        HomeSwiperComicListItemResponse(
+                            "builtin_month_hot", "本月热门", "builtin_month_hot", "builtin", "",
+                            monthHotDeferred.await(),
+                        ),
+                    ).filter { it.content.isNotEmpty() }
+
                     // 并发拉取各分类首页数据，单个分类失败不影响其他分类
                     val latestDeferred = async {
                         try {
                             homeSlots.withPermit {
-                                client.getLatest(1).content().orEmpty().map { it.toHomeListItem() }
+                                embeddedClientManager.withBackgroundTraffic {
+                                    client.getLatest(1).content().orEmpty().map { it.toHomeListItem() }
+                                }
                             }.also { items ->
                                 currentCoroutineContext().ensureActive()
-                                if (items.isNotEmpty()) onFirstContent(listOf(
-                                    HomeSwiperComicListItemResponse("builtin_latest", "最新上架", "builtin_latest", "builtin", "", items),
-                                ))
+                                if (items.isNotEmpty()) onFirstContent(
+                                    hotCategories + HomeSwiperComicListItemResponse(
+                                        "builtin_latest", "最新上架", "builtin_latest", "builtin", "", items
+                                    ),
+                                )
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -793,7 +1206,11 @@ class ComicRepositoryImpl(
                     }
                     val randomDeferred = async {
                         try {
-                            homeSlots.withPermit { client.getRandomRecommend().orEmpty().map { it.toHomeListItem() } }
+                            homeSlots.withPermit {
+                                embeddedClientManager.withBackgroundTraffic {
+                                    client.getRandomRecommend().orEmpty().map { it.toHomeListItem() }
+                                }
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -802,7 +1219,11 @@ class ComicRepositoryImpl(
                     }
                     val serializationDeferred = async {
                         try {
-                            homeSlots.withPermit { client.getSerialization(1).content().orEmpty().map { it.toHomeListItem() } }
+                            homeSlots.withPermit {
+                                embeddedClientManager.withBackgroundTraffic {
+                                    client.getSerialization(1).content().orEmpty().map { it.toHomeListItem() }
+                                }
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -820,15 +1241,13 @@ class ComicRepositoryImpl(
                     // 按排序维度
                     // 阅读量会长期被长篇连载和韩漫占据，首页的短周期热门改用
                     // 同周期“最多喜欢”，更接近用户主动认可的内容质量。
-                    val weekHotDeferred = async { loadCategoryPages { page -> SearchQuery.Builder().orderBy(OrderBy.MOST_LIKED).time(TimeOption.WEEK).page(page).build() } }
-                    val monthHotDeferred = async { loadCategoryPages { page -> SearchQuery.Builder().orderBy(OrderBy.MOST_LIKED).time(TimeOption.MONTH).page(page).build() } }
                     val mostLikedDeferred = async { loadCategoryPages { page -> SearchQuery.Builder().orderBy(OrderBy.MOST_LIKED).time(TimeOption.ALL).page(page).build() } }
                     val mostImagesDeferred = async { loadCategoryPages { page -> SearchQuery.Builder().orderBy(OrderBy.MOST_IMAGES).time(TimeOption.ALL).page(page).build() } }
 
                     val builtinCategories = listOf(
                         HomeSwiperComicListItemResponse("builtin_latest", "最新上架", "builtin_latest", "builtin", "", latestDeferred.await()),
-                        HomeSwiperComicListItemResponse("builtin_week_hot", "本周热门", "builtin_week_hot", "builtin", "", weekHotDeferred.await()),
-                        HomeSwiperComicListItemResponse("builtin_month_hot", "本月热门", "builtin_month_hot", "builtin", "", monthHotDeferred.await()),
+                        hotCategories.firstOrNull { it.id == "builtin_week_hot" },
+                        hotCategories.firstOrNull { it.id == "builtin_month_hot" },
                         HomeSwiperComicListItemResponse("builtin_most_liked", "最多喜欢", "builtin_most_liked", "builtin", "", mostLikedDeferred.await()),
                         HomeSwiperComicListItemResponse("builtin_random", "随机推荐", "builtin_random", "builtin", "", randomDeferred.await()),
                         HomeSwiperComicListItemResponse("builtin_serialization", "连载系列", "builtin_serialization", "builtin", "", serializationDeferred.await()),
@@ -840,42 +1259,10 @@ class ComicRepositoryImpl(
                         HomeSwiperComicListItemResponse("builtin_cosplay", "Cosplay", "builtin_cosplay", "builtin", "", cosplayDeferred.await()),
                         HomeSwiperComicListItemResponse("builtin_3d", "3D", "builtin_3d", "builtin", "", image3dDeferred.await()),
                         HomeSwiperComicListItemResponse("builtin_most_images", "图片最多", "builtin_most_images", "builtin", "", mostImagesDeferred.await()),
-                    ).filter { it.content.isNotEmpty() }
-
-                    // 偏好推荐开关开启时，额外请求网络 API 获取基于登录账号的个性化推荐
-                    val preferenceEnabled = localSettingManager.localSettingState.value.preferenceRecommendEnabled
-                    val preferenceCategories: List<HomeSwiperComicListItemResponse> = if (preferenceEnabled) {
-                        try {
-                            val networkResponse = service.getHomeSwiperComicList()
-                            if (networkResponse.code == 200) {
-                                networkResponse.data.orEmpty()
-                                    .filter { it.content.isNotEmpty() }
-                                    .map { item ->
-                                        HomeSwiperComicListItemResponse(
-                                            id = "pref_${item.id}",
-                                            title = item.title,
-                                            slug = item.slug,
-                                            type = "preference",
-                                            filter_val = item.filter_val,
-                                            content = item.content
-                                        )
-                                    }
-                            } else {
-                                emptyList()
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                    } else {
-                        emptyList()
-                    }
+                    ).filterNotNull().filter { it.content.isNotEmpty() }
 
                     val diverseCategory = buildDiverseHomeCategory(builtinCategories)
-                    val allCategories = listOfNotNull(diverseCategory) +
-                        preferenceCategories +
-                        builtinCategories
+                    val allCategories = listOfNotNull(diverseCategory) + builtinCategories
                     if (allCategories.isEmpty()) {
                         NetWorkResult.Error("内置 API 未返回首页漫画")
                     } else {
@@ -894,55 +1281,52 @@ class ComicRepositoryImpl(
         return withContext(Dispatchers.IO) {
             try {
                 currentCoroutineContext().ensureActive()
-                withEmbeddedClient { client ->
-                    val photo = try {
-                        client.getPhoto(id.toString())
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
+                val client = embeddedClientManager.getClient()
+                val chapterId = id.toString()
+                val failures = mutableListOf<String>()
+                fun <T> load(endpoint: String, request: () -> T): T? {
+                    embeddedClientManager.clearLastApiRequestDomain()
+                    return try {
+                        request()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        val cause = error.cause ?: error
+                        failures += "$endpoint host=${embeddedClientManager.lastApiRequestDomain()} " +
+                            "${cause.javaClass.simpleName}: ${cause.message.orEmpty().take(240)}"
                         null
                     }
-                    val chapterImages = photo?.images().orEmpty()
-                    // Some domains intermittently reject `/chapter`; retain a
-                    // compatibility fallback, but accept it only when every
-                    // returned image explicitly belongs to this chapter. This
-                    // prevents an album-level response from silently becoming
-                    // chapter one's cache while keeping downloads functional.
-                    val validForChapter: (List<io.github.jukomu.jmcomic.api.model.JmImage>) -> Boolean = { images ->
-                        images.isNotEmpty() && images.all { it.photoId() == id.toString() }
-                    }
-                    val images = if (validForChapter(chapterImages)) {
-                        chapterImages
-                    } else {
-                        val fallbackImages = try {
-                            client.getComicRead(id.toString()).images().orEmpty()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                        fallbackImages
-                            .takeIf(validForChapter)
-                            .orEmpty()
-                    }
-                    if (images.isEmpty()) {
-                        NetWorkResult.Error("内置 API 未返回章节图片（章节 ID：$id）")
-                    } else {
-                        synchronized(imageCache) {
-                            imageCache[id] = images
-                        }
-                        NetWorkResult.Success(
-                            ComicPicListResponse(
-                                list = images.map { fixImageUrl(it.getDownloadUrl()) },
-                                __aId = photo?.albumId()?.toIntOrNull() ?: id,
-                                __scrambleId = photo?.scrambleId()?.toIntOrNull()
-                                    ?: images.firstOrNull()?.scrambleId()?.toIntOrNull()
-                                    ?: 0,
-                                __speed = "0"
-                            )
-                        )
-                    }
                 }
+                val photo = load("getPhoto") { client.getPhoto(chapterId) }
+                val chapterImages = photo?.images().orEmpty()
+                fun matchesChapter(images: List<io.github.jukomu.jmcomic.api.model.JmImage>) =
+                    images.isNotEmpty() && images.all { it.photoId() == chapterId }
+
+                val matchedPhoto = photo?.takeIf { matchesChapter(chapterImages) }
+                val images = if (matchedPhoto != null) {
+                    chapterImages
+                } else {
+                    if (photo != null) failures += "getPhoto 未返回当前章节图片（${chapterImages.size} 张）"
+                    currentCoroutineContext().ensureActive()
+                    val fallback = load("getComicRead") { client.getComicRead(chapterId).images() }.orEmpty()
+                    if (!matchesChapter(fallback)) {
+                        failures += "getComicRead 未返回当前章节图片（${fallback.size} 张）"
+                        val detail = failures.joinToString("；")
+                        logError("ComicRepositoryImpl", "内置章节加载失败 chapterId=$id $detail")
+                        return@withContext NetWorkResult.Error(detail)
+                    }
+                    fallback
+                }
+                synchronized(imageCache) { imageCache[id] = images }
+                NetWorkResult.Success(
+                    ComicPicListResponse(
+                        list = images.map { fixImageUrl(it.getDownloadUrl()) },
+                        __aId = matchedPhoto?.albumId()?.toIntOrNull() ?: id,
+                        __scrambleId = matchedPhoto?.scrambleId()?.toIntOrNull()
+                            ?: images.firstOrNull()?.scrambleId()?.toIntOrNull() ?: 0,
+                        __speed = "0",
+                    ),
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1015,11 +1399,12 @@ class ComicRepositoryImpl(
         searchContent: String,
         mainTag: Int = SearchMainTag.SITE_SEARCH.value,
         category: ComicRankCategory? = null,
+        backgroundTraffic: Boolean = false,
     ): NetWorkResult<ComicListResponse> {
         return withContext(Dispatchers.IO) {
             try {
                 currentCoroutineContext().ensureActive()
-                NetWorkResult.Success(withEmbeddedClient { client ->
+                NetWorkResult.Success(withEmbeddedClient(backgroundTraffic) { client ->
                     val queryBuilder = SearchQuery.Builder()
                         .text(searchContent)
                         .page(page)
@@ -1203,7 +1588,7 @@ class ComicRepositoryImpl(
             name = nickname(),
             content = content(),
             photo = photo() ?: "",
-            spoiler = spoiler(),
+            spoiler = if (spoiler()) "1" else "0",
             replys = replys().orEmpty().map { it.toCommentListItem() }
         )
     }

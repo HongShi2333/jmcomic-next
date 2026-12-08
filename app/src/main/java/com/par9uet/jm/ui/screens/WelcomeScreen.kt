@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -146,6 +147,7 @@ fun WelcomeScreen(
     var loginUsername by remember { mutableStateOf("") }
     var loginPassword by remember { mutableStateOf("") }
     var permissionGranted by remember { mutableStateOf(false) }
+    var showFeedbackOptInDialog by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted -> permissionGranted = isGranted }
@@ -399,10 +401,14 @@ fun WelcomeScreen(
                                 onToggle = { localSettingManager.updateAutoSignInEnabled(it) }
                             )
                             11 -> PreferenceRecommendStepContent(
-                                enabled = localSetting.preferenceRecommendEnabled,
-                                recommendSource = localSetting.recommendSource,
-                                onToggle = { localSettingManager.updatePreferenceRecommendEnabled(it) },
-                                onRecommendSourceChange = { localSettingManager.updateRecommendSource(it) }
+                                enabled = localSetting.preferenceRecommendEnabled && isLogin,
+                                isLogin = isLogin,
+                                onToggle = { enabled ->
+                                    localSettingManager.updatePreferenceRecommendEnabled(enabled)
+                                    if (enabled) {
+                                        showFeedbackOptInDialog = true
+                                    }
+                                },
                             )
                         }
                     }
@@ -440,6 +446,28 @@ fun WelcomeScreen(
                 }
             },
             onDismiss = { showPatternDialog = false }
+        )
+    }
+    if (showFeedbackOptInDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                localSettingManager.updateRecommendationFeedbackEnabled(false)
+                showFeedbackOptInDialog = false
+            },
+            title = { Text("启用推荐赞踩？") },
+            text = { Text("你可以对推荐漫画点赞或点踩，帮助应用调整后续推荐。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    localSettingManager.updateRecommendationFeedbackEnabled(true)
+                    showFeedbackOptInDialog = false
+                }) { Text("开启") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    localSettingManager.updateRecommendationFeedbackEnabled(false)
+                    showFeedbackOptInDialog = false
+                }) { Text("暂不开启") }
+            },
         )
     }
 }
@@ -1007,54 +1035,27 @@ private fun AutoSignInStepContent(
 @Composable
 private fun PreferenceRecommendStepContent(
     enabled: Boolean,
-    recommendSource: String,
+    isLogin: Boolean,
     onToggle: (Boolean) -> Unit,
-    onRecommendSourceChange: (String) -> Unit,
 ) {
     StepWithControlLayout(
         icon = Icons.Rounded.Recommend,
         title = "偏好推荐（可选）",
-        description = "已检测到登录。开启后将在首页显示基于你账号的个性化推荐分类。可在内置 API 推荐（基于收藏标签的客户端推荐）与网络 API 推荐之间切换。"
+        description = "登录后开启，首页精选推荐会按收藏标签比例排序；可在设置中管理推荐赞踩反馈。"
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("启用偏好推荐", style = MaterialTheme.typography.bodyLarge)
-            Switch(checked = enabled, onCheckedChange = onToggle)
-        }
-        if (enabled) {
-            Spacer(modifier = Modifier.height(12.dp))
             Text(
-                "推荐源",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                if (isLogin) "启用首页个性化推荐" else "登录后可启用个性化推荐",
+                style = MaterialTheme.typography.bodyLarge
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = recommendSource == "builtin",
-                    onClick = { onRecommendSourceChange("builtin") },
-                    label = { Text("内置 API 推荐") }
-                )
-                FilterChip(
-                    selected = recommendSource == "network",
-                    onClick = { onRecommendSourceChange("network") },
-                    label = { Text("网络 API 推荐") }
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (recommendSource == "builtin")
-                    "内置 API 推荐：基于你的收藏标签偏好在客户端计算推荐，不依赖网络 API。"
-                else
-                    "网络 API 推荐：请求网络 API 获取基于登录账号的个性化推荐，可能不稳定。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            Switch(
+                checked = enabled,
+                onCheckedChange = { if (isLogin) onToggle(it) },
+                enabled = isLogin,
             )
         }
     }

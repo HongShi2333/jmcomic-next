@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.outlined.Message
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -42,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,6 +83,7 @@ import com.par9uet.jm.ui.viewModel.ComicReadViewModel
 import com.par9uet.jm.utils.VolumeKeyPageTurnDispatcher
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.getKoin
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -179,7 +182,7 @@ fun ComicReadScreen(
         currentIndexState = target
     }
 
-    fun jumpToIndex(index: Int) {
+    fun jumpToIndex(index: Int, showControls: Boolean = true) {
         if (size <= 0) return
 
         val target = index.coerceIn(0, size - 1)
@@ -187,12 +190,15 @@ fun ComicReadScreen(
         currentIndexState = target
         targetIndex = target
         comicReadViewModel.decodeIndex(target, context)
-        comicReadViewModel.showToolBar()
+        if (showControls) comicReadViewModel.showToolBar()
     }
 
     val volumePageTurnHandler = rememberUpdatedState<(Boolean) -> Unit> { isVolumeUp ->
         val currentIndex = comicReadViewModel.currentIndexState.intValue
-        jumpToIndex(if (isVolumeUp) currentIndex - 1 else currentIndex + 1)
+        jumpToIndex(
+            index = if (isVolumeUp) currentIndex - 1 else currentIndex + 1,
+            showControls = false,
+        )
     }
     DisposableEffect(comicId, localOnly, localSetting.volumeKeyPageTurningEnabled) {
         if (!localSetting.volumeKeyPageTurningEnabled) {
@@ -346,6 +352,10 @@ fun ComicReadScreen(
                     comic = comic,
                     localOnly = localOnly,
                     chapterEnabled = readableChapters.isNotEmpty(),
+                    brightnessPercent = brightnessPercent,
+                    brightnessOverridden = brightnessOverride > 0,
+                    onBrightnessChange = { brightnessOverride = it.coerceIn(1, 100) },
+                    onRestoreBrightness = { brightnessOverride = 0 },
                     onToggleCollect = {
                         if (!isLogin) {
                             mainNavController.navigate("login")
@@ -406,10 +416,6 @@ fun ComicReadScreen(
                     onNextChapter = { navigateToChapter(nextChapter) },
                     onPageSelected = { jumpToIndex(it) },
                     onResetZoom = { zoomState.reset() },
-                    brightnessPercent = brightnessPercent,
-                    brightnessOverridden = brightnessOverride > 0,
-                    onBrightnessChange = { brightnessOverride = it.coerceIn(1, 100) },
-                    onRestoreBrightness = { brightnessOverride = 0 },
                 )
             }
             AnimatedVisibility(
@@ -597,51 +603,120 @@ private fun ReadSideBar(
     comic: Comic?,
     localOnly: Boolean,
     chapterEnabled: Boolean,
+    brightnessPercent: Int,
+    brightnessOverridden: Boolean,
+    onBrightnessChange: (Int) -> Unit,
+    onRestoreBrightness: () -> Unit,
     onToggleCollect: () -> Unit,
     onCache: () -> Unit,
     onComment: () -> Unit,
     onChapterJump: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.shadow(14.dp, RoundedCornerShape(28.dp)),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-        tonalElevation = 10.dp,
-        shadowElevation = 10.dp,
-        shape = RoundedCornerShape(28.dp),
+    var showBrightness by rememberSaveable { mutableStateOf(false) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .width(82.dp)
-                .padding(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            modifier = Modifier.shadow(14.dp, RoundedCornerShape(28.dp)),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+            tonalElevation = 10.dp,
+            shadowElevation = 10.dp,
+            shape = RoundedCornerShape(28.dp),
         ) {
-            ReadSideBarAction(
-                icon = if (comic?.isCollect == true) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                label = "收藏",
-                enabled = !localOnly && comic != null,
-                onClick = onToggleCollect
-            )
-            ReadSideBarAction(
-                icon = Icons.Default.Download,
-                label = "缓存",
-                enabled = !localOnly && comic != null,
-                onClick = onCache
-            )
-            if (!localOnly) {
+            Column(
+                modifier = Modifier
+                    .width(82.dp)
+                    .padding(vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 ReadSideBarAction(
-                    icon = Icons.AutoMirrored.Outlined.Message,
-                    label = "评论",
-                    enabled = comic != null,
-                    onClick = onComment
+                    icon = Icons.Rounded.Brightness6,
+                    label = "亮度",
+                    onClick = { showBrightness = !showBrightness }
+                )
+                ReadSideBarAction(
+                    icon = if (comic?.isCollect == true) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                    label = "收藏",
+                    enabled = !localOnly && comic != null,
+                    onClick = onToggleCollect
+                )
+                ReadSideBarAction(
+                    icon = Icons.Default.Download,
+                    label = "缓存",
+                    enabled = !localOnly && comic != null,
+                    onClick = onCache
+                )
+                if (!localOnly) {
+                    ReadSideBarAction(
+                        icon = Icons.AutoMirrored.Outlined.Message,
+                        label = "评论",
+                        enabled = comic != null,
+                        onClick = onComment
+                    )
+                }
+                ReadChapterSideBarAction(
+                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                    label = "章节",
+                    enabled = chapterEnabled,
+                    onClick = onChapterJump
                 )
             }
-            ReadChapterSideBarAction(
-                icon = Icons.AutoMirrored.Filled.MenuBook,
-                label = "章节",
-                enabled = chapterEnabled,
-                onClick = onChapterJump
-            )
+        }
+        AnimatedVisibility(
+            visible = showBrightness,
+            enter = slideInHorizontally(initialOffsetX = { -it / 4 }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { -it / 4 }) + fadeOut(),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .width(200.dp)
+                    .shadow(12.dp, RoundedCornerShape(24.dp)),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                tonalElevation = 8.dp,
+                shape = RoundedCornerShape(24.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("阅读亮度", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "$brightnessPercent%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Slider(
+                        value = brightnessPercent.toFloat(),
+                        onValueChange = { onBrightnessChange(it.roundToInt()) },
+                        valueRange = 1f..100f,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            if (brightnessOverridden) "本次阅读" else "跟随设置",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            enabled = brightnessOverridden,
+                            onClick = onRestoreBrightness,
+                        ) {
+                            Text("恢复设置")
+                        }
+                    }
+                }
+            }
         }
     }
 }

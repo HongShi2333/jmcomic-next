@@ -15,12 +15,8 @@ dependencyResolutionManagement {
         maven("https://maven.aliyun.com/repository/google")
         maven("https://maven.aliyun.com/repository/gradle-plugin")
         maven("https://maven.aliyun.com/repository/central")
-        google()
-        mavenCentral()
     }
 }
 
-rootProject.name = "jm-mobile-android6"
-include(":app", ":jm-mobile-clock")
-project(":jm-mobile-clock").projectDir = file("jm-mobile-clock")
-
+rootProject.name = "jmcomic-next"
+include(":app")

@@ -14,16 +14,22 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import android.content.pm.PackageManager
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.Dp
+import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.ui.theme.AppTheme
 import com.par9uet.jm.ui.theme.LocalAppMotion
 import com.par9uet.jm.ui.theme.rememberAppMotionPolicy
 import com.par9uet.jm.utils.VolumeKeyPageTurnDispatcher
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import org.koin.core.context.GlobalContext
 
 class MainActivity : FragmentActivity() {
     private var privacyCover: View? = null
+    private var backgroundPrivacyEnabled = true
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (VolumeKeyPageTurnDispatcher.handle(event)) return true
@@ -38,8 +44,13 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Keep task previews and screenshots from exposing the last visible page.
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Keep privacy protection active until the persisted preference is loaded.
+        setBackgroundPrivacyEnabled(true)
+        lifecycleScope.launch {
+            GlobalContext.get().get<LocalSettingManager>().localSettingState.collect { setting ->
+                setBackgroundPrivacyEnabled(setting.backgroundPrivacyEnabled)
+            }
+        }
         enableEdgeToEdge()
         requestNotificationPermission()
         setContent {
@@ -80,6 +91,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun coverAppWhenLeavingForeground() {
+        if (!backgroundPrivacyEnabled) return
         val decorView = window.decorView as? ViewGroup ?: return
         if (privacyCover?.parent === decorView) return
 
@@ -98,6 +110,16 @@ class MainActivity : FragmentActivity() {
         cover.bringToFront()
         decorView.invalidate()
         privacyCover = cover
+    }
+
+    private fun setBackgroundPrivacyEnabled(enabled: Boolean) {
+        backgroundPrivacyEnabled = enabled
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            removeAppPrivacyCover()
+        }
     }
 
     private fun removeAppPrivacyCover() {

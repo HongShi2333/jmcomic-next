@@ -32,8 +32,8 @@ class ComicListPagination(
     val state: ComicPageState,
     val onPageChange: (Int) -> Unit,
 ) {
-    val firstIndex: Int get() = (state.page - 1) * COMIC_DISPLAY_PAGE_SIZE
-    val limit: Int get() = if (state.enabled) COMIC_DISPLAY_PAGE_SIZE else COMIC_PAGINATION_THRESHOLD
+    val firstIndex: Int get() = (state.page - 1) * state.pageSize
+    val limit: Int get() = if (state.enabled) state.pageSize else COMIC_PAGINATION_THRESHOLD
 }
 
 @Composable
@@ -88,7 +88,7 @@ fun ComicPaginationBar(
                     Text(label, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
                 }
                 Text(
-                    text = if (state.isLoading) "加载中…" else "每页 40 本",
+                    text = if (state.isLoading) "加载中…" else "每页 ${state.pageSize} 本",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

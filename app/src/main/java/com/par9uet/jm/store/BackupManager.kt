@@ -9,6 +9,7 @@ import com.google.gson.JsonParser
 import com.par9uet.jm.data.models.AiChatConversation
 import com.par9uet.jm.data.models.AiPersona
 import com.par9uet.jm.data.models.LocalSetting
+import com.par9uet.jm.data.models.ReadingPreferenceProfile
 import com.par9uet.jm.utils.logError
 import java.security.MessageDigest
 
@@ -18,8 +19,8 @@ const val BACKUP_PROTECTION_PASSWORD = "password"
 const val BACKUP_PROTECTION_PATTERN = "pattern"
 const val BACKUP_PROTECTION_BOTH = "both"
 
-// 备份文件格式版本（v4 新增可选的本机生物识别绑定）
-const val BACKUP_FORMAT_VERSION = 4
+// v6 encrypts the complete backup payload. Versions 1–5 remain importable.
+const val BACKUP_FORMAT_VERSION = 6
 
 /**
  * 用户选择要备份的内容类型。
@@ -30,8 +31,11 @@ data class BackupContentOptions(
     val includeAiChats: Boolean = false,
     val includePersonas: Boolean = false,
     val includeComicCache: Boolean = false,
+    val includeReadingPreference: Boolean = false,
 ) {
-    val isEmpty: Boolean get() = !includeLocalSetting && !includeDownloadPath && !includeAiChats && !includePersonas && !includeComicCache
+    val isEmpty: Boolean get() =
+        !includeLocalSetting && !includeDownloadPath && !includeAiChats &&
+            !includePersonas && !includeComicCache && !includeReadingPreference
 }
 
 /**
@@ -51,6 +55,7 @@ data class BackupMeta(
     val includePersonas: Boolean = false,
     val includeComicCache: Boolean = false,
     val comicCacheCount: Int = 0,
+    val includeReadingPreference: Boolean = false,
 )
 
 /**
@@ -108,39 +113,22 @@ class BackupManager {
         aiChats: List<AiChatConversation>?,
         personas: List<AiPersona>?,
         comicCache: ComicCacheBackup? = null,
+        readingPreference: ReadingPreferenceProfile? = null,
         options: BackupContentOptions,
-        protectionType: String = BACKUP_PROTECTION_PASSWORD,
-        password: String? = null,
-        pattern: String? = null,
-        biometricBinding: String? = null,
+        password: String,
     ): String {
         require(!options.isEmpty) { "至少需要选择一项备份内容" }
-        require(protectionType != BACKUP_PROTECTION_NONE) { "备份必须设置密码或图形保护" }
         val meta = BackupMeta(
             version = BACKUP_FORMAT_VERSION,
             timestamp = System.currentTimeMillis(),
-            protectionType = protectionType,
-            passwordHash = when (protectionType) {
-                BACKUP_PROTECTION_PASSWORD, BACKUP_PROTECTION_BOTH -> {
-                    requireNotNull(password) { "password must not be null for protection $protectionType" }
-                    sha256(password)
-                }
-                else -> null
-            },
-            patternHash = when (protectionType) {
-                BACKUP_PROTECTION_PATTERN, BACKUP_PROTECTION_BOTH -> {
-                    requireNotNull(pattern) { "pattern must not be null for protection $protectionType" }
-                    sha256(pattern)
-                }
-                else -> null
-            },
-            biometricBinding = biometricBinding,
+            protectionType = BACKUP_PROTECTION_PASSWORD,
             includeLocalSetting = options.includeLocalSetting,
             includeDownloadPath = options.includeDownloadPath,
             includeAiChats = options.includeAiChats,
             includePersonas = options.includePersonas,
             includeComicCache = options.includeComicCache && comicCache != null,
             comicCacheCount = comicCache?.groups?.size ?: 0,
+            includeReadingPreference = options.includeReadingPreference && readingPreference != null,
         )
 
         val data = JsonObject()
@@ -164,20 +152,43 @@ class BackupManager {
         if (options.includeComicCache && comicCache != null) {
             data.add("comicCache", gson.toJsonTree(comicCache))
         }
+        if (options.includeReadingPreference && readingPreference != null) {
+            data.add("readingPreference", gson.toJsonTree(readingPreference))
+        }
 
-        val backup = BackupFile(meta = meta, data = data)
-        return gson.toJson(backup)
+        val payload = gson.toJson(BackupFile(meta, data)).toByteArray(Charsets.UTF_8)
+        return try {
+            gson.toJson(BackupEncryption.encrypt(payload, password))
+        } finally {
+            payload.fill(0)
+        }
     }
 
-    /**
-     * 解析备份 JSON 字符串，兼容 v1/v2。
-     */
-    fun parseBackup(json: String): Result<BackupFile> = runCatching {
-        val obj = JsonParser.parseString(json).asJsonObject
+    fun requiresDecryption(json: String): Boolean = readEnvelope(json).has("version")
+
+    fun parseBackup(json: String, password: String? = null): Result<BackupFile> = runCatching {
+        val envelope = readEnvelope(json)
+        if (!envelope.has("version")) return@runCatching readPayload(envelope, encrypted = false)
+        require(envelope.get("version").asString == BACKUP_FORMAT_VERSION.toString()) { "不支持此备份版本" }
+        val plaintext = BackupEncryption.decrypt(envelope, requireNotNull(password) { "请输入备份密码" })
+        try {
+            readPayload(readEnvelope(plaintext.toString(Charsets.UTF_8)), encrypted = true)
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    private fun readEnvelope(json: String): JsonObject =
+        JsonParser.parseString(json).takeIf { it.isJsonObject }?.asJsonObject
+            ?: error("备份文件格式无效")
+
+    private fun readPayload(obj: JsonObject, encrypted: Boolean): BackupFile {
         val meta = gson.fromJson(obj.getAsJsonObject("meta"), BackupMeta::class.java)
             ?: error("备份文件缺少 meta 字段")
+        val supported = if (encrypted) meta.version == BACKUP_FORMAT_VERSION else meta.version in 1..5
+        require(supported) { "不支持此备份版本" }
         val data = obj.getAsJsonObject("data") ?: error("备份文件缺少 data 字段")
-        BackupFile(meta = meta, data = data)
+        return BackupFile(meta, data)
     }
 
     /**
@@ -212,6 +223,16 @@ class BackupManager {
         return runCatching {
             gson.fromJson(arr, Array<AiPersona>::class.java)?.toList() ?: emptyList()
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 从备份中提取阅读偏好。旧版本备份没有此字段，返回 null。
+     */
+    fun extractReadingPreference(backup: BackupFile): ReadingPreferenceProfile? {
+        val obj = backup.data.getAsJsonObject("readingPreference") ?: return null
+        return runCatching {
+            gson.fromJson(obj, ReadingPreferenceProfile::class.java)
+        }.getOrNull()
     }
 
     /**

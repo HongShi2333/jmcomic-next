@@ -7,6 +7,7 @@ import com.par9uet.jm.retrofit.interceptor.InitInterceptor
 import com.par9uet.jm.retrofit.interceptor.ToastInterceptor
 import com.par9uet.jm.retrofit.interceptor.TokenInterceptor
 import com.par9uet.jm.network.DohManager
+import com.par9uet.jm.network.BackgroundApiRequest
 import com.par9uet.jm.storage.CookieStorage
 import com.par9uet.jm.task.AppInitTask
 import com.par9uet.jm.task.AppTaskInfo
@@ -32,7 +33,7 @@ class Retrofit(
     private val responseConverterFactory: ResponseConverterFactory,
     private val primitiveToRequestBodyConverterFactory: PrimitiveToRequestBodyConverterFactory,
     private val dohManager: DohManager,
-    private val cookieStorage: CookieStorage
+    private val cookieStorage: CookieStorage,
 ) : AppInitTask {
     private val appTaskInfo = AppTaskInfo(
         taskName = "Retrofit 配置",
@@ -79,10 +80,22 @@ class Retrofit(
             .dns(dohManager)
             .applyTlsCompat()
             .build()
+    // Async backfills use their own dispatcher. Foreground Retrofit calls
+    // keep a separate admission budget while both clients share connections.
+    private val backgroundClient = okHttpClient.newBuilder()
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 3
+            maxRequestsPerHost = 2
+        })
+        .build()
+
     private val retrofit: Retrofit by lazy {
         Retrofit.Builder()
             .baseUrl("https://placeholder.com/") // 占位，会在 okhttp 的拦截器中进行动态替换
-            .client(okHttpClient)
+            .callFactory { request ->
+                val client = if (request.tag(BackgroundApiRequest::class.java) != null) backgroundClient else okHttpClient
+                client.newCall(request)
+            }
             .addConverterFactory(scalarsConverterFactory)
             .addConverterFactory(responseConverterFactory)
             .addConverterFactory(primitiveToRequestBodyConverterFactory)

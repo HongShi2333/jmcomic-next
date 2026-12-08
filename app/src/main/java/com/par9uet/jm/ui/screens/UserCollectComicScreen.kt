@@ -26,11 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -46,6 +41,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -55,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,17 +80,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import coil.ImageLoader
@@ -173,20 +176,42 @@ fun UserCollectComicScreen(
     val context = LocalContext.current
     val imageLoader: ImageLoader = getKoin().get()
     val userManager: UserManager = getKoin().get()
-    val collectComicLazyPagingItems = userViewModel.collectComicPager.collectAsLazyPagingItems()
-    val pageState by userViewModel.collectPagination.state.collectAsState()
+    var showTracking by remember { mutableStateOf(false) }
+    val activeComicPagingItems = if (showTracking) {
+        userViewModel.trackingComicPager.collectAsLazyPagingItems()
+    } else {
+        userViewModel.collectComicPager.collectAsLazyPagingItems()
+    }
+    val collectPageState by userViewModel.collectPagination.state.collectAsState()
+    val trackingPageState by userViewModel.trackingPagination.state.collectAsState()
     val isLogin by userManager.isLoginState.collectAsState(false)
     val order by userViewModel.collectComicOrder.collectAsState()
     val collectComicFilter by userViewModel.collectComicFilter.collectAsState()
+    val trackingComicFilter by userViewModel.trackingComicFilter.collectAsState()
+    val activeComicFilter = if (showTracking) trackingComicFilter else collectComicFilter
     val tagCountMap by userViewModel.collectTagCounts.collectAsState()
     val roleCountMap by userViewModel.collectRoleCounts.collectAsState()
     val authorCountMap by userViewModel.collectAuthorCounts.collectAsState()
     val typeCountMap by userViewModel.collectTypeCounts.collectAsState()
+    val trackingTagCountMap by userViewModel.trackingTagCounts.collectAsState()
+    val trackingRoleCountMap by userViewModel.trackingRoleCounts.collectAsState()
+    val trackingAuthorCountMap by userViewModel.trackingAuthorCounts.collectAsState()
+    val trackingTypeCountMap by userViewModel.trackingTypeCounts.collectAsState()
+    val trackingFilterStatsLoading by userViewModel.trackingFilterStatsLoading.collectAsState()
+    val activeTagCountMap = if (showTracking) trackingTagCountMap else tagCountMap
+    val activeRoleCountMap = if (showTracking) trackingRoleCountMap else roleCountMap
+    val activeAuthorCountMap = if (showTracking) trackingAuthorCountMap else authorCountMap
+    val activeTypeCountMap = if (showTracking) trackingTypeCountMap else typeCountMap
     val selectedFolderId by userViewModel.selectedFolderId.collectAsState()
     val folderList by userViewModel.folderList.collectAsState()
     val collectEditState by userViewModel.collectEditState.collectAsState()
     val localSetting by localSettingManager.localSettingState.collectAsState()
-    val comicGridState = rememberComicPageGridState(pageState.page, Triple(order, collectComicFilter, selectedFolderId))
+    val activePageState = if (showTracking) trackingPageState else collectPageState
+    val activePagination = if (showTracking) userViewModel.trackingPagination else userViewModel.collectPagination
+    val comicGridState = rememberComicPageGridState(
+        activePageState.page,
+        Triple(showTracking, order, activeComicFilter),
+    )
     var draftSelectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var draftSelectedRoles by remember { mutableStateOf<Set<String>>(emptySet()) }
     var draftSelectedAuthors by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -204,21 +229,6 @@ fun UserCollectComicScreen(
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showMoveFolderDialog by remember { mutableStateOf(false) }
     var showDeleteCollectConfirmDialog by remember { mutableStateOf(false) }
-    var toolbarVisible by remember { mutableStateOf(true) }
-    val toolbarScrollConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                if (kotlin.math.abs(available.y) >= 6f) {
-                    val nextVisible = available.y > 0f
-                    if (toolbarVisible != nextVisible) {
-                        toolbarVisible = nextVisible
-                    }
-                }
-                return androidx.compose.ui.geometry.Offset.Zero
-            }
-        }
-    }
-
     val folders = remember(folderList) {
         val result = linkedMapOf<String, String>()
         result["0"] = folderList["0"] ?: "全部"
@@ -226,26 +236,36 @@ fun UserCollectComicScreen(
         result
     }
 
-    val selectedComics: List<com.par9uet.jm.data.models.Comic> = remember(collectComicLazyPagingItems.itemSnapshotList, collectEditState.selectedComicIds) {
-        collectComicLazyPagingItems.itemSnapshotList.filterNotNull().filter { it.id in collectEditState.selectedComicIds }
+    val selectedComics: List<com.par9uet.jm.data.models.Comic> = remember(activeComicPagingItems.itemSnapshotList, collectEditState.selectedComicIds, showTracking) {
+        if (showTracking) emptyList()
+        else activeComicPagingItems.itemSnapshotList.filterNotNull().filter { it.id in collectEditState.selectedComicIds }
     }
 
     // 当前激活的筛选项数量，用于在筛选按钮上展示
-    val activeFilterCount = collectComicFilter.selectedTags.size +
-        collectComicFilter.selectedRoles.size +
-        collectComicFilter.selectedAuthors.size +
-        collectComicFilter.selectedTypes.size
+    val activeFilterCount = activeComicFilter.selectedTags.size +
+        activeComicFilter.selectedRoles.size +
+        activeComicFilter.selectedAuthors.size +
+        activeComicFilter.selectedTypes.size
     val collectPullRefreshState = rememberPullToRefreshState()
-    val isCollectRefreshing = collectComicLazyPagingItems.loadState.refresh is LoadState.Loading
+    val isCollectRefreshing = activeComicPagingItems.loadState.refresh is LoadState.Loading
     ComicPagePreloadEffect(
-        controller = userViewModel.collectPagination,
-        ready = isLogin && collectComicLazyPagingItems.itemCount > 0 &&
-            collectComicLazyPagingItems.loadState.refresh is LoadState.NotLoading,
+        controller = activePagination,
+        ready = isLogin && activeComicPagingItems.itemCount > 0 &&
+            activeComicPagingItems.loadState.refresh is LoadState.NotLoading,
     )
 
     LaunchedEffect(isLogin) {
         if (isLogin) {
             userViewModel.preloadFavorites(context, imageLoader, foreground = true)
+        }
+    }
+    LaunchedEffect(showTracking, activeComicPagingItems.itemSnapshotList) {
+        if (!showTracking) {
+            userManager.rememberFavoriteComicIds(
+                activeComicPagingItems.itemSnapshotList
+                    .filterNotNull()
+                    .map { it.id }
+            )
         }
     }
 
@@ -254,15 +274,16 @@ fun UserCollectComicScreen(
         PullToRefreshBox(
             isRefreshing = isCollectRefreshing,
             state = collectPullRefreshState,
-            onRefresh = userViewModel::refreshCollectContent,
+            onRefresh = {
+                if (showTracking) userViewModel.refreshTrackingContent()
+                else userViewModel.refreshCollectContent()
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                    AnimatedVisibility(
-                        visible = toolbarVisible,
-                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-                    ) {
+            CollectionScrollLayout(
+                toolbarKey = showTracking to activePageState.page,
+                toolbar = {
+                    Column {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             tonalElevation = 0.dp,
@@ -279,6 +300,25 @@ fun UserCollectComicScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        showTracking = !showTracking
+                                        showFilterDialog = false
+                                        userViewModel.clearCollectSelection()
+                                        if (showTracking) {
+                                            userViewModel.invalidateTrackingFilterStats()
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (showTracking) Icons.Rounded.Bookmarks else Icons.Rounded.Update,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (showTracking) "收藏" else "连载")
+                                }
                                 Surface(
                                     modifier = Modifier
                                         .weight(1f)
@@ -298,8 +338,11 @@ fun UserCollectComicScreen(
                                             tint = MaterialTheme.colorScheme.primary,
                                         )
                                         BasicTextField(
-                                            value = collectComicFilter.searchText,
-                                            onValueChange = { userViewModel.updateCollectSearchText(it) },
+                                            value = activeComicFilter.searchText,
+                                            onValueChange = {
+                                                if (showTracking) userViewModel.updateTrackingSearchText(it)
+                                                else userViewModel.updateCollectSearchText(it)
+                                            },
                                             modifier = Modifier.weight(1f),
                                             singleLine = true,
                                             textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -307,7 +350,7 @@ fun UserCollectComicScreen(
                                             ),
                                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                             decorationBox = { innerTextField ->
-                                                if (collectComicFilter.searchText.isEmpty()) {
+                                                if (activeComicFilter.searchText.isEmpty()) {
                                                     Text(
                                                         "搜索漫画名 / 作者 / 标签",
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -316,8 +359,11 @@ fun UserCollectComicScreen(
                                                 innerTextField()
                                             },
                                         )
-                                        if (collectComicFilter.searchText.isNotEmpty()) {
-                                            IconButton(onClick = { userViewModel.updateCollectSearchText("") }) {
+                                        if (activeComicFilter.searchText.isNotEmpty()) {
+                                            IconButton(onClick = {
+                                                if (showTracking) userViewModel.updateTrackingSearchText("")
+                                                else userViewModel.updateCollectSearchText("")
+                                            }) {
                                                 Icon(Icons.Rounded.Close, contentDescription = "清除")
                                             }
                                         }
@@ -325,12 +371,17 @@ fun UserCollectComicScreen(
                                 }
                                 FilledTonalIconButton(
                                     onClick = {
-                                        draftSelectedTags = collectComicFilter.selectedTags
-                                        draftSelectedRoles = collectComicFilter.selectedRoles
-                                        draftSelectedAuthors = collectComicFilter.selectedAuthors
-                                        draftSelectedTypes = collectComicFilter.selectedTypes
-                                        draftTagLogic = collectComicFilter.tagLogic
-                                        if (tagCountMap.isEmpty() && roleCountMap.isEmpty() && authorCountMap.isEmpty() && typeCountMap.isEmpty()) {
+                                        draftSelectedTags = activeComicFilter.selectedTags
+                                        draftSelectedRoles = activeComicFilter.selectedRoles
+                                        draftSelectedAuthors = activeComicFilter.selectedAuthors
+                                        draftSelectedTypes = activeComicFilter.selectedTypes
+                                        draftTagLogic = activeComicFilter.tagLogic
+                                        if (showTracking) {
+                                            userViewModel.refreshTrackingFilterStats()
+                                        } else if (
+                                            tagCountMap.isEmpty() && roleCountMap.isEmpty() &&
+                                            authorCountMap.isEmpty() && typeCountMap.isEmpty()
+                                        ) {
                                             userViewModel.refreshCollectTagCounts()
                                         }
                                         showFilterDialog = true
@@ -344,12 +395,13 @@ fun UserCollectComicScreen(
                                     ) {
                                         Icon(
                                             Icons.Rounded.FilterList,
-                                            contentDescription = "筛选",
+                                            contentDescription = if (showTracking) "筛选连载" else "筛选收藏",
                                             modifier = Modifier.size(22.dp),
                                         )
                                     }
                                 }
                             }
+                            if (!showTracking) {
                                 // 收藏夹切换栏
                                 Row(
                                     modifier = Modifier
@@ -385,14 +437,11 @@ fun UserCollectComicScreen(
                                     }
                                 }
                             }
+                            }
                         }
-                    }
-                    // 排序：Material 3 单选 SegmentedButton
-                    AnimatedVisibility(
-                        visible = toolbarVisible,
-                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-                    ) {
+                    // Keep the sort row in the same overlay as the filters.
+                    if (!showTracking) {
+                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                         Column {
                             Row(
                                 modifier = Modifier
@@ -423,18 +472,23 @@ fun UserCollectComicScreen(
                             }
                             HorizontalDivider()
                         }
+                        }
                     }
-
-                if (isCollectRefreshing && collectComicLazyPagingItems.itemCount == 0) {
+                    }
+                },
+            ) { toolbarHeight, scrollModifier ->
+                Column(Modifier.fillMaxSize()) {
+                if (isCollectRefreshing && activeComicPagingItems.itemCount == 0) {
                     UserCollectComicSkeleton(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
+                            .padding(top = toolbarHeight)
                     )
-                    if (pageState.enabled) {
+                    if (activePageState.enabled) {
                         ComicPaginationBar(
-                            state = pageState,
-                            onPageChange = userViewModel.collectPagination::selectPage,
+                            state = activePageState,
+                            onPageChange = activePagination::selectPage,
                         )
                     }
                 } else {
@@ -443,36 +497,44 @@ fun UserCollectComicScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .nestedScroll(toolbarScrollConnection),
-                        lazyPagingItems = collectComicLazyPagingItems,
+                            .then(scrollModifier),
+                        lazyPagingItems = activeComicPagingItems,
                         key = { it.id },
                         columns = adaptiveComicGridCells(localSetting.collectGridColumns),
                         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Top),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        contentPadding = PaddingValues(14.dp),
+                        contentPadding = PaddingValues(
+                            start = 14.dp, top = toolbarHeight + 14.dp, end = 14.dp, bottom = 14.dp,
+                        ),
                         enablePullRefresh = false,
-                        pageState = pageState,
+                        pageState = activePageState,
                         onPageChange = { page ->
-                            userViewModel.clearCollectSelection()
-                            userViewModel.collectPagination.selectPage(page)
+                            if (!showTracking) userViewModel.clearCollectSelection()
+                            activePagination.selectPage(page)
                         },
                     ) { comic ->
                         Comic(
                             comic = comic,
-                            editing = collectEditState.editing,
-                            selected = comic.id in collectEditState.selectedComicIds,
-                            onLongClick = {
-                                if (collectEditState.editing) {
-                                    userViewModel.toggleCollectSelected(comic.id)
-                                } else {
-                                    userViewModel.enterCollectEdit(comic.id)
+                            editing = !showTracking && collectEditState.editing,
+                            selected = !showTracking && comic.id in collectEditState.selectedComicIds,
+                            onLongClick = if (showTracking) null else {
+                                {
+                                    if (collectEditState.editing) {
+                                        userViewModel.toggleCollectSelected(comic.id)
+                                    } else {
+                                        userViewModel.enterCollectEdit(comic.id)
+                                    }
                                 }
                             },
-                            onToggleSelected = {
-                                userViewModel.toggleCollectSelected(comic.id)
-                            }
+                            onToggleSelected = if (showTracking) null else {
+                                { userViewModel.toggleCollectSelected(comic.id) }
+                            },
+                            onTrackingToggle = if (showTracking) {
+                                { userViewModel.toggleTrackingFromList(comic.id) }
+                            } else null,
                         )
                     }
+                }
                 }
             }
         }
@@ -480,7 +542,7 @@ fun UserCollectComicScreen(
 
     // 编辑模式下的底部工具栏
     val editBar: @Composable () -> Unit = {
-        if (collectEditState.editing) {
+        if (!showTracking && collectEditState.editing) {
             CollectEditBottomAppBar(
                 selectedCount = collectEditState.selectedComicIds.size,
                 onClose = userViewModel::clearCollectSelection,
@@ -497,7 +559,7 @@ fun UserCollectComicScreen(
                 TopAppBar(
                     title = {
                         Text(
-                            text = "我的收藏",
+                            text = if (showTracking) "连载追踪" else "我的收藏",
                             fontWeight = FontWeight.Bold
                         )
                     },
@@ -539,10 +601,12 @@ fun UserCollectComicScreen(
 
     if (showFilterDialog) {
         FilterDialog(
-            tagCountMap = tagCountMap,
-            roleCountMap = roleCountMap,
-            authorCountMap = authorCountMap,
-            typeCountMap = typeCountMap,
+            title = if (showTracking) "筛选连载追踪" else "筛选收藏",
+            tagCountMap = activeTagCountMap,
+            roleCountMap = activeRoleCountMap,
+            authorCountMap = activeAuthorCountMap,
+            typeCountMap = activeTypeCountMap,
+            statsLoading = showTracking && trackingFilterStatsLoading,
             draftSelectedTags = draftSelectedTags,
             draftSelectedRoles = draftSelectedRoles,
             draftSelectedAuthors = draftSelectedAuthors,
@@ -578,11 +642,19 @@ fun UserCollectComicScreen(
             },
             onTagLogicChange = { draftTagLogic = it },
             onConfirm = {
-                userViewModel.updateCollectSelectedTags(draftSelectedTags)
-                userViewModel.updateCollectSelectedRoles(draftSelectedRoles)
-                userViewModel.updateCollectSelectedAuthors(draftSelectedAuthors)
-                userViewModel.updateCollectSelectedTypes(draftSelectedTypes)
-                userViewModel.updateCollectTagLogic(draftTagLogic)
+                if (showTracking) {
+                    userViewModel.updateTrackingSelectedTags(draftSelectedTags)
+                    userViewModel.updateTrackingSelectedRoles(draftSelectedRoles)
+                    userViewModel.updateTrackingSelectedAuthors(draftSelectedAuthors)
+                    userViewModel.updateTrackingSelectedTypes(draftSelectedTypes)
+                    userViewModel.updateTrackingTagLogic(draftTagLogic)
+                } else {
+                    userViewModel.updateCollectSelectedTags(draftSelectedTags)
+                    userViewModel.updateCollectSelectedRoles(draftSelectedRoles)
+                    userViewModel.updateCollectSelectedAuthors(draftSelectedAuthors)
+                    userViewModel.updateCollectSelectedTypes(draftSelectedTypes)
+                    userViewModel.updateCollectTagLogic(draftTagLogic)
+                }
                 showFilterDialog = false
             },
             onClear = {
@@ -591,11 +663,19 @@ fun UserCollectComicScreen(
                 draftSelectedAuthors = emptySet()
                 draftSelectedTypes = emptySet()
                 draftTagLogic = TagFilterLogic.AND
-                userViewModel.updateCollectSelectedTags(emptySet())
-                userViewModel.updateCollectSelectedRoles(emptySet())
-                userViewModel.updateCollectSelectedAuthors(emptySet())
-                userViewModel.updateCollectSelectedTypes(emptySet())
-                userViewModel.updateCollectTagLogic(TagFilterLogic.AND)
+                if (showTracking) {
+                    userViewModel.updateTrackingSelectedTags(emptySet())
+                    userViewModel.updateTrackingSelectedRoles(emptySet())
+                    userViewModel.updateTrackingSelectedAuthors(emptySet())
+                    userViewModel.updateTrackingSelectedTypes(emptySet())
+                    userViewModel.updateTrackingTagLogic(TagFilterLogic.AND)
+                } else {
+                    userViewModel.updateCollectSelectedTags(emptySet())
+                    userViewModel.updateCollectSelectedRoles(emptySet())
+                    userViewModel.updateCollectSelectedAuthors(emptySet())
+                    userViewModel.updateCollectSelectedTypes(emptySet())
+                    userViewModel.updateCollectTagLogic(TagFilterLogic.AND)
+                }
                 showFilterDialog = false
             },
             onDismiss = { showFilterDialog = false }
@@ -807,13 +887,48 @@ fun UserCollectComicScreen(
 }
 
 // 筛选弹窗：ModalBottomSheet 支持上划全屏 + 统一逻辑门 + Tab（标签/角色/作者/类型）
+@Composable
+private fun CollectionScrollLayout(
+    toolbarKey: Any,
+    toolbar: @Composable () -> Unit,
+    content: @Composable (topPadding: Dp, scrollModifier: Modifier) -> Unit,
+) {
+    val offset = remember(toolbarKey) { mutableFloatStateOf(0f) }
+    val scroll = remember(offset) {
+        object : NestedScrollConnection {
+            var height = 0f
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // Use the grid's actual movement. During a drag at the top,
+                // unconsumed downward motion can also restore the toolbar.
+                val delta = if (consumed.y != 0f) consumed.y else available.y.coerceAtLeast(0f)
+                offset.floatValue = (offset.floatValue + delta).coerceIn(-height, 0f)
+                return Offset.Zero
+            }
+        }
+    }
+    SubcomposeLayout(Modifier.fillMaxSize().clipToBounds()) { constraints ->
+        val header = subcompose("filter-bar") { Box(Modifier.fillMaxWidth()) { toolbar() } }
+            .single().measure(constraints.copy(minHeight = 0))
+        scroll.height = header.height.toFloat()
+        val grid = subcompose("collection-grid") { content(header.height.toDp(), Modifier.nestedScroll(scroll)) }
+            .single().measure(constraints)
+        layout(grid.width, grid.height) {
+            grid.placeRelative(0, 0)
+            header.placeRelative(0, offset.floatValue.roundToInt().coerceIn(-header.height, 0))
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FilterDialog(
+    title: String,
     tagCountMap: Map<String, Int>,
     roleCountMap: Map<String, Int>,
     authorCountMap: Map<String, Int>,
     typeCountMap: Map<String, Int>,
+    statsLoading: Boolean = false,
     draftSelectedTags: Set<String>,
     draftSelectedRoles: Set<String>,
     draftSelectedAuthors: Set<String>,
@@ -867,11 +982,19 @@ private fun FilterDialog(
         ) {
             // 标题
             Text(
-                text = "筛选收藏",
+                text = title,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
+            if (statsLoading) {
+                Text(
+                    "正在统计连载专属筛选项…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
             // 逻辑门选择：对标签、角色、作者、类型的所有选择统一生效
             Text(
                 text = "筛选逻辑",
@@ -995,7 +1118,10 @@ private fun FilterDialog(
                     0 -> {
                         if (filteredTagCountMap.isEmpty()) {
                             Text(
-                                if (tagCountMap.isEmpty()) "当前已加载收藏中没有可筛选的标签"
+                                if (tagCountMap.isEmpty()) {
+                                    if (title.contains("连载")) "连载追踪项暂无可筛选的标签"
+                                    else "当前已加载收藏中没有可筛选的标签"
+                                }
                                 else "没有匹配「$query」的标签",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 24.dp)

@@ -2,6 +2,7 @@ package com.par9uet.jm.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -41,6 +44,11 @@ import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.ThumbDownAlt
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material.icons.rounded.ThumbUpAlt
+import androidx.compose.material.icons.rounded.ThumbUpOffAlt
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -72,10 +80,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,6 +102,7 @@ import com.par9uet.jm.ui.components.copyComicText
 import com.par9uet.jm.ui.components.CopyableComicAuthor
 import com.par9uet.jm.ui.components.comicTagSearchRoute
 import com.par9uet.jm.ui.viewModel.ComicDetailViewModel
+import com.par9uet.jm.ui.viewModel.UserViewModel
 import com.par9uet.jm.utils.shimmer
 import org.koin.compose.getKoin
 import org.koin.compose.viewmodel.koinActivityViewModel
@@ -363,28 +372,114 @@ private fun ComicDescriptionCard(comic: Comic) {
 }
 
 @Composable
+private fun RecommendationFeedbackRow(
+    vote: Int,
+    onVote: (Int) -> Unit,
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "推荐反馈",
+            modifier = Modifier.align(Alignment.CenterVertically),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            modifier = Modifier.align(Alignment.CenterVertically),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RecommendationFeedbackAction(
+                label = "喜欢",
+                icon = if (vote == 1) Icons.Rounded.ThumbUpAlt else Icons.Rounded.ThumbUpOffAlt,
+                selected = vote == 1,
+                onClick = { onVote(1) },
+            )
+            RecommendationFeedbackAction(
+                label = "少推荐",
+                icon = if (vote == -1) Icons.Rounded.ThumbDownAlt else Icons.Rounded.ThumbDownOffAlt,
+                selected = vote == -1,
+                onClick = { onVote(-1) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecommendationFeedbackAction(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (selected) colors.secondaryContainer else colors.surfaceContainerHigh)
+            .toggleable(
+                value = selected,
+                role = Role.Checkbox,
+                onValueChange = { onClick() },
+            )
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = contentColor,
+        )
+    }
+}
+
+@Composable
 private fun ComicHeroCard(
     comic: Comic,
+    showCover: Boolean,
+    recommendationVote: Int?,
     onTagSearch: (String) -> Unit,
+    onRecommendationVote: (Int) -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.Top,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ComicCoverImage(
-                comic = comic,
-                modifier = Modifier.width(142.dp),
-                showIdChip = true,
-                copyOnLongPress = true,
-            )
-            Column(modifier = Modifier.weight(1f)) {
+            if (showCover) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    ComicCoverImage(
+                        comic = comic,
+                        modifier = Modifier.width(142.dp),
+                        showIdChip = true,
+                        copyOnLongPress = true,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        ComicHeaderInfo(comic, onTagSearch)
+                    }
+                }
+            } else {
                 ComicHeaderInfo(comic, onTagSearch)
+            }
+            if (recommendationVote != null) {
+                HorizontalDivider()
+                RecommendationFeedbackRow(vote = recommendationVote, onVote = onRecommendationVote)
             }
         }
     }
@@ -502,6 +597,7 @@ private fun ComicChapterDirectoryCard(
 fun ComicDetailScreen(
     id: Int,
     comicDetailViewModel: ComicDetailViewModel = koinActivityViewModel(),
+    userViewModel: UserViewModel = koinActivityViewModel(),
     readHistoryManager: ReadHistoryManager = getKoin().get(),
     localSettingManager: LocalSettingManager = getKoin().get(),
     downloadManager: DownloadManager = getKoin().get(),
@@ -513,6 +609,10 @@ fun ComicDetailScreen(
     val readHistory by readHistoryManager.readHistoryState.collectAsState()
     val localSetting by localSettingManager.localSettingState.collectAsState()
     val isLogin by userManager.isLoginState.collectAsState(false)
+    val recommendationFeedback by userViewModel.recommendationFeedback.collectAsState()
+    val trackingActionLoading by comicDetailViewModel.trackingActionLoading.collectAsState()
+    val showRecommendationFeedback =
+        isLogin && localSetting.preferenceRecommendEnabled && localSetting.recommendationFeedbackEnabled
     var showDownloadChapterDialog by remember { mutableStateOf(false) }
     var selectedChapterIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var tagToAdd by rememberSaveable(id) { mutableStateOf<String?>(null) }
@@ -563,9 +663,11 @@ fun ComicDetailScreen(
         mainNavController.navigate("comicChapter/${comic.id}?currentChapterId=$currentChapterId")
     }
 
-    LaunchedEffect(id) {
+    LaunchedEffect(id, isLogin) {
         if (comicDetailState.data?.id != id) {
             comicDetailViewModel.getComicDetail(id)
+        } else if (isLogin && comicDetailState.data?.supportsTracking == true) {
+            comicDetailViewModel.refreshComicTrackingStatus(id)
         }
     }
 
@@ -666,6 +768,8 @@ fun ComicDetailScreen(
                         }
                     }
                 },
+                trackingActionLoading = trackingActionLoading,
+                onTracking = { requireLogin { comicDetailViewModel.toggleComicTracking(comic.id) } },
                 onRelated = { mainNavController.navigate("comicRelate/${comic.id}") },
                 onComments = { mainNavController.navigate("comment/${comic.id}") },
                 onDownload = {
@@ -682,6 +786,11 @@ fun ComicDetailScreen(
         }
     ) { innerPadding ->
         val comic = comicDetailState.data ?: return@Scaffold
+        val recommendationVote = if (showRecommendationFeedback) {
+            recommendationFeedback[comic.id]?.vote ?: 0
+        } else {
+            null
+        }
 
         if (showDownloadChapterDialog) {
             ChapterMultiSelectDialog(
@@ -747,15 +856,13 @@ fun ComicDetailScreen(
                                     .verticalScroll(scrollState),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.extraLarge,
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        ComicHeaderInfo(comic, ::searchTag)
-                                    }
-                                }
+                                ComicHeroCard(
+                                    comic = comic,
+                                    showCover = false,
+                                    recommendationVote = recommendationVote,
+                                    onTagSearch = ::searchTag,
+                                    onRecommendationVote = { userViewModel.setRecommendationFeedback(comic, it) },
+                                )
                                 ComicTagCollectionCard(
                                     comic = comic,
                                     onTagRanking = ::searchContentTag,
@@ -783,7 +890,13 @@ fun ComicDetailScreen(
                             .verticalScroll(scrollState),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        ComicHeroCard(comic, ::searchTag)
+                        ComicHeroCard(
+                            comic = comic,
+                            showCover = true,
+                            recommendationVote = recommendationVote,
+                            onTagSearch = ::searchTag,
+                            onRecommendationVote = { userViewModel.setRecommendationFeedback(comic, it) },
+                        )
                         ComicTagCollectionCard(
                             comic = comic,
                             onTagRanking = ::searchContentTag,
@@ -916,6 +1029,8 @@ private fun ComicDetailBottomBar(
     comicReadingMemoryEnabled: Boolean,
     onLike: () -> Unit,
     onCollect: () -> Unit,
+    trackingActionLoading: Boolean,
+    onTracking: () -> Unit,
     onRelated: () -> Unit,
     onComments: () -> Unit,
     onDownload: () -> Unit,
@@ -966,6 +1081,20 @@ private fun ComicDetailBottomBar(
                             Icon(Icons.Filled.BookmarkBorder, contentDescription = "\u6536\u85cf")
                         }
                     }
+                    if (comic.supportsTracking) {
+                        IconButton(
+                            onClick = onTracking,
+                            enabled = !trackingActionLoading,
+                            modifier = Modifier.size(actionButtonSize),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Notifications,
+                                contentDescription = if (comic.isTracking) "取消连载追踪" else "加入连载追踪",
+                                tint = if (comic.isTracking) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     IconButton(onClick = onRelated, modifier = Modifier.size(actionButtonSize)) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = "\u76f8\u5173")
                     }
@@ -1013,7 +1142,12 @@ private fun ComicDetailBottomBar(
                     }
                 }
             }
-            Row(
+            if (comic.supportsTracking && maxWidth < 360.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { actionButtons() }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { readingButtons() }
+                }
+            } else Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,

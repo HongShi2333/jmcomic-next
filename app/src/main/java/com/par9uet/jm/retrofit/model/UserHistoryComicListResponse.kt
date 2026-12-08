@@ -22,9 +22,9 @@ data class UserHistoryComicListResponse (
     }
 
     fun toComicList(): List<Comic> {
-        return list.map {
+        return list.mapNotNull {
             Comic(
-                id = it.id.toInt(),
+                id = it.id.toIntOrNull() ?: return@mapNotNull null,
                 name = it.name,
                 authorList = listOf(it.author),
                 description = it.description ?: "",

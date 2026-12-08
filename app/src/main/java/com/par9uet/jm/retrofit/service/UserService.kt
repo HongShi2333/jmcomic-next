@@ -8,7 +8,9 @@ import com.par9uet.jm.retrofit.model.SignInResponse
 import com.par9uet.jm.retrofit.model.UserCollectComicListResponse
 import com.par9uet.jm.retrofit.model.UserHistoryComicListResponse
 import com.par9uet.jm.retrofit.model.UserHistoryCommentListResponse
+import com.par9uet.jm.network.BackgroundApiRequest
 import retrofit2.http.GET
+import retrofit2.http.Headers
 import retrofit2.http.Multipart
 import retrofit2.http.POST
 import retrofit2.http.Part
@@ -31,7 +33,16 @@ interface UserService {
         @Query("folder_id") folderId: Int = 0
     ): ResponseWrapper<UserCollectComicListResponse>
 
+    @GET("favorite")
+    suspend fun getBackgroundCollectComicList(
+        @Query("page") page: Int,
+        @Query("o") order: String,
+        @Query("folder_id") folderId: Int = 0,
+        @retrofit2.http.Tag backgroundRequest: BackgroundApiRequest,
+    ): ResponseWrapper<UserCollectComicListResponse>
+
     @GET("watch_list")
+    @Headers("Cache-Control: no-cache, no-store")
     suspend fun getHistoryComicList(
         @Query("page") page: Int,
     ): ResponseWrapper<UserHistoryComicListResponse>

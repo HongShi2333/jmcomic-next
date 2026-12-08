@@ -2,13 +2,12 @@ package com.par9uet.jm.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,15 +22,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Api
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bookmarks
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -57,36 +57,31 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
@@ -101,8 +96,15 @@ import com.par9uet.jm.data.models.LauncherDisguise
 import com.par9uet.jm.data.models.LocalSetting
 import com.par9uet.jm.network.DohManager
 import com.par9uet.jm.store.LocalSettingManager
+import com.par9uet.jm.store.UserManager
 import com.par9uet.jm.ui.components.SearchExclusionEditor
 import com.par9uet.jm.ui.components.CommonScaffold
+import com.par9uet.jm.ui.components.PageFindBar
+import com.par9uet.jm.ui.components.SettingsMenuGroup
+import com.par9uet.jm.ui.components.SettingsMenuHeading
+import com.par9uet.jm.ui.components.SettingsMenuRow
+import com.par9uet.jm.ui.components.SettingsPageHeading
+import com.par9uet.jm.ui.components.settingsRowShape
 import com.par9uet.jm.ui.components.SelectDialog
 import com.par9uet.jm.ui.components.SelectOption
 import org.koin.compose.getKoin
@@ -130,7 +132,6 @@ private sealed class SettingType {
     object ReadMode : SettingType()
     object ReadTapMode : SettingType()
     object NotificationManagement : SettingType()
-    object RecommendSource : SettingType()
     object AllGridColumns : SettingType()
     object CoverCacheDuration : SettingType()
     object ReadDecodeConcurrency : SettingType()
@@ -168,13 +169,16 @@ private fun coverCacheDurationText(hours: Int): String = when (hours.coerceIn(0,
 fun LocalSettingScreen(
     localSettingManager: LocalSettingManager = getKoin().get(),
     dohManager: DohManager = getKoin().get(),
+    userManager: UserManager = getKoin().get(),
 ) {
     val mainNavController = LocalMainNavController.current
     val context = LocalContext.current
     val localSetting by localSettingManager.localSettingState.collectAsState()
     val dohStatus by dohManager.status.collectAsState()
+    val isLogin by userManager.isLoginState.collectAsState(false)
     var settingType by remember { mutableStateOf<SettingType>(SettingType.Api) }
     var isOpenSettingSelectDialog by remember { mutableStateOf(false) }
+    var activeGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var showHomeExcludedTagsDialog by remember { mutableStateOf(false) }
     var showCachePathDialog by remember { mutableStateOf(false) }
     val workManager = remember(context) { WorkManager.getInstance(context) }
@@ -213,6 +217,7 @@ fun LocalSettingScreen(
     }
 
     fun openSetting(type: SettingType) {
+        activeGroup = null
         settingType = type
         isOpenSettingSelectDialog = true
     }
@@ -236,270 +241,236 @@ fun LocalSettingScreen(
         }
     }
 
-    CommonScaffold(title = "\u8bbe\u7f6e") {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            item {
-                SettingsSection(title = "界面与交互") {
-                    SettingsRow(Icons.Rounded.DarkMode, "\u4e3b\u9898", themeTextMap[localSetting.theme].orEmpty()) {
-                        openSetting(SettingType.Theme)
-                    }
-                    SettingsRow(
-                        icon = Icons.Rounded.Palette,
-                        title = "\u8c03\u8272\u677f",
-                        value = when (localSetting.colorPalettePreset) {
-                            "custom" -> "\u81ea\u5b9a\u4e49"
-                            "monet" -> "\u83ab\u5948\u53d6\u8272"
-                            else -> "\u9884\u8bbe\u65b9\u6848"
-                        }
+    val groups = listOf(
+        SettingsGroup("外观与首页", listOf(
+            SettingEntry("主题", Icons.Rounded.DarkMode, themeTextMap[localSetting.theme].orEmpty(), "深色 浅色 黑暗 夜间 日间 系统 外观") { openSetting(SettingType.Theme) },
+            SettingEntry("调色板", Icons.Rounded.Palette, "动态取色、预设与自定义", "颜色 莫奈 Material You") { mainNavController.navigate("colorPalette") },
+            SettingEntry("网格列数", Icons.Rounded.GridView, "首页、收藏、缓存、历史与搜索", "漫画列表 布局 自适应") { openSetting(SettingType.AllGridColumns) },
+            SettingEntry("界面显示", Icons.Rounded.Image, "漫画编号、开屏动画", "作者 启动 骨架屏") { activeGroup = "display" },
+            SettingEntry("首页推荐", Icons.Rounded.Recommend, if (localSetting.preferenceRecommendEnabled) "个性化已启用" else "个性化未启用", "赞 踩 收藏 精选 阅读偏好 喜欢 少推荐") { activeGroup = "recommend" },
+            SettingEntry("首页标签排除", Icons.Rounded.Block, if (localSetting.homeExcludedTags.isEmpty()) "未设置" else "${localSetting.homeExcludedTags.size} 个标签", "屏蔽 过滤", availability = localSetting.comicApiSource != COMIC_API_SOURCE_NETWORK) { showHomeExcludedTagsDialog = true },
+            SettingEntry("全局标签排除", Icons.Rounded.Block, "管理屏蔽标签和模板", "屏蔽 过滤 黑名单") { mainNavController.navigate("blockedTags") },
+        )),
+        SettingsGroup("阅读", listOf(
+            SettingEntry("阅读记忆", Icons.Rounded.History, "漫画进度、已读章节", "断点 继续阅读 恢复 漫画阅读记忆 章节阅读记忆") { activeGroup = "memory" },
+            SettingEntry("阅读模式", Icons.AutoMirrored.Rounded.MenuBook, readModeText(localSetting.readMode), "条漫 滚动 单页 双页") { openSetting(SettingType.ReadMode) },
+            SettingEntry("翻页与手势", Icons.Rounded.Tune, "点击翻图、音量键、长按保存", "音量键翻页 双击 手势 长按阅读图片保存 点击翻页") { activeGroup = "gestures" },
+            SettingEntry("阅读亮度", Icons.Rounded.DarkMode, if (localSetting.readerBrightnessEnabled) "已启用" else "未启用", "调光 日间 夜间 跟随系统") { activeGroup = "brightness" },
+            SettingEntry("图片加载", Icons.Rounded.Memory, "预加载、内存优化与解码", "图片预加载 并发解码数 OOM 性能 清晰度") { activeGroup = "images" },
+        )),
+        SettingsGroup("网络", listOf(
+            SettingEntry("数据源", Icons.Rounded.Source, comicApiSourceTextMap[localSetting.comicApiSource].orEmpty(), "内置 API 网络 混合") { openSetting(SettingType.ComicApiSource) },
+            SettingEntry("API 地址", Icons.Rounded.Api, if (localSetting.comicApiSource == COMIC_API_SOURCE_BUILTIN) {
+                if (localSetting.apiAutoRoutingEnabled) "自动分流" else "手动选择 · ${localSetting.apiManualSelectedDomains.size} 个地址"
+            } else localSetting.api, "域名 服务器 分流 测速 延迟") {
+                if (localSetting.comicApiSource == COMIC_API_SOURCE_BUILTIN) mainNavController.navigate("comicApiSetting") else openSetting(SettingType.Api)
+            },
+            SettingEntry("图片线路", Icons.Rounded.Image, "线路 ${localSetting.shunt}", "图源 分流 图片服务器", availability = localSetting.comicApiSource != COMIC_API_SOURCE_BUILTIN) { openSetting(SettingType.Shunt) },
+            SettingEntry("DoH", Icons.Rounded.Dns, if (dohStatus.active) dohStatus.serverName else "未启用", "DNS 域名解析") { mainNavController.navigate("dohSetting") },
+        )),
+        SettingsGroup("账户与隐私", listOf(
+            SettingEntry("应用锁", Icons.Rounded.Lock, appLockStatusText, "指纹 密码 生物识别 图案 安全") { mainNavController.navigate("appLockSetting") },
+            SettingEntry("隐私模式", Icons.Rounded.Lock, "截屏保护与后台遮挡", "禁止截屏 截图", checked = localSetting.backgroundPrivacyEnabled, onCheckedChange = localSettingManager::updateBackgroundPrivacyEnabled),
+            SettingEntry("图标伪装", Icons.Rounded.Image, LauncherDisguise.fromId(localSetting.launcherDisguise).label, "隐藏图标 启动器 伪装") { openSetting(SettingType.LauncherDisguise) },
+            SettingEntry("自动签到", Icons.Rounded.EventAvailable, checked = localSetting.autoSignInEnabled, onCheckedChange = localSettingManager::updateAutoSignInEnabled),
+        )),
+        SettingsGroup("缓存与数据", listOf(
+            SettingEntry("缓存路径", Icons.Rounded.Download, if (localSetting.downloadTreeUri.isBlank()) "默认路径" else "自定义路径", "下载目录 存储位置 迁移") {
+                if (migrationActive) hiddenMigrationWorkId = null else showCachePathDialog = true
+            },
+            SettingEntry("缓存策略", Icons.Rounded.Download, "封面时长、完整性检查", "过期 图片 校验") { activeGroup = "cache" },
+            SettingEntry("缓存清理", Icons.Rounded.CleaningServices, "管理已缓存的图片和漫画", "删除 空间 下载") { mainNavController.navigate("cacheCleanup") },
+            SettingEntry("数据备份", Icons.Rounded.CloudSync, "备份与恢复", "导入 导出 阅读偏好") { mainNavController.navigate("backupRestore") },
+            SettingEntry("通知管理", Icons.Rounded.Notifications, "下载和缓存迁移通知", "通知栏 消息 漫画名 缓存迁移进度通知") { activeGroup = "notifications" },
+        )),
+        SettingsGroup("工具与关于", listOf(
+            SettingEntry("剪贴板自动检测", Icons.Rounded.ContentPaste, keywords = "剪切板 自动识别 JM 车号 编号", checked = localSetting.clipboardAutoDetectEnabled, onCheckedChange = localSettingManager::updateClipboardAutoDetectEnabled),
+            SettingEntry("AI", Icons.Rounded.Psychology, "入口与人格面具", "显示AI 自定义 人格面具") { activeGroup = "ai" },
+            SettingEntry("查看日志", Icons.Rounded.BugReport, "调试与错误信息", "报错 故障 日志") { mainNavController.navigate("logViewer") },
+            SettingEntry("检查更新", Icons.Rounded.SystemUpdate, keywords = "升级 版本 Release GitHub") { mainNavController.navigate("checkUpdate") },
+            SettingEntry("关于", Icons.Rounded.Info, "版本与仓库", "版本号 开源") { mainNavController.navigate("about") },
+        )),
+    )
+    val entryPositions = buildMap {
+        var position = 1 // Page title
+        groups.forEach { group ->
+            position++ // Heading
+            group.entries.filter { it.availability }.forEach { entry -> put(entry.title, position++) }
+        }
+    }
+    val listState = rememberLazyListState()
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchIndex by rememberSaveable { mutableIntStateOf(0) }
+    var searchJump by remember { mutableIntStateOf(0) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val results = if (searchOpen) findSettings(groups, searchQuery) else emptyList()
+    val activeIndex = searchIndex.coerceIn(0, results.lastIndex.coerceAtLeast(0))
+    val activeResult = results.getOrNull(activeIndex)
+    val matchedTitles = results.mapTo(mutableSetOf()) { it.title }
+    val compactTitle by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+    fun closeSearch() {
+        keyboard?.hide()
+        searchOpen = false
+        searchQuery = ""
+        searchIndex = 0
+    }
+    BackHandler(enabled = searchOpen && activeGroup == null && !isOpenSettingSelectDialog) { closeSearch() }
+    LaunchedEffect(activeResult, searchQuery, searchJump) {
+        activeResult?.let { result -> entryPositions[result.title]?.let { listState.scrollToItem(it) } }
+    }
+    CommonScaffold(
+        title = "设置",
+        titleContent = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (compactTitle || searchOpen) "设置" else "",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (searchOpen) IconButton(onClick = ::closeSearch) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭查找")
+                }
+            }
+        },
+        onNavigateBack = { if (searchOpen) closeSearch() else mainNavController.popBackStack() },
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            if (searchOpen) {
+                PageFindBar(
+                    label = "查找设置",
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it; searchIndex = 0 },
+                    matchCount = results.size,
+                    activeMatch = if (activeResult != null) activeIndex + 1 else 0,
+                    onPrevious = { searchIndex = (activeIndex + results.size - 1) % results.size },
+                    onNext = { searchIndex = (activeIndex + 1) % results.size },
+                    onSubmit = { searchJump++ },
+                )
+                if (searchQuery.isNotBlank()) {
+                    val path = activeResult?.let { listOfNotNull(it.group, it.title, it.child).joinToString(" › ") }
+                    Text(
+                        path ?: "没有匹配的设置",
+                        Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Surface(
+                    onClick = { searchOpen = true },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = MaterialTheme.shapes.extraLarge,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        mainNavController.navigate("colorPalette")
-                    }
-                    SettingsRow(Icons.Rounded.Image, "\u56fe\u6807\u4f2a\u88c5", LauncherDisguise.fromId(localSetting.launcherDisguise).label) {
-                        openSetting(SettingType.LauncherDisguise)
-                    }
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.Psychology,
-                        title = "\u663e\u793a AI",
-                        value = localSetting.showAiEntry,
-                        onCheckedChange = localSettingManager::updateShowAiEntry
-                    )
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.ContentPaste,
-                        title = "\u526a\u5207\u677f\u81ea\u52a8\u68c0\u6d4b",
-                        value = localSetting.clipboardAutoDetectEnabled,
-                        onCheckedChange = localSettingManager::updateClipboardAutoDetectEnabled
-                    )
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.EventAvailable,
-                        title = "开屏加载动画",
-                        value = localSetting.splashLoadingEnabled,
-                        onCheckedChange = localSettingManager::updateSplashLoadingEnabled
-                    )
-                    SettingsRow(
-                        Icons.Rounded.GridView,
-                        "\u7f51\u683c\u5217\u6570",
-                        "\u9996\u9875 ${gridColumnsText(localSetting.homeGridColumns)} \u00b7 \u6536\u85cf ${gridColumnsText(localSetting.collectGridColumns)} \u00b7 \u7f13\u5b58 ${gridColumnsText(localSetting.downloadGridColumns)} \u00b7 \u5386\u53f2 ${gridColumnsText(localSetting.historyGridColumns)} \u00b7 \u641c\u7d22 ${gridColumnsText(localSetting.searchGridColumns)}"
-                    ) {
-                        openSetting(SettingType.AllGridColumns)
+                        Icon(Icons.Rounded.Search, contentDescription = null)
+                        Text("搜索设置", style = MaterialTheme.typography.bodyLarge)
                     }
                 }
             }
-            item {
-                SettingsSection(title = "安全与账户") {
-                    SettingsRow(
-                        icon = Icons.Rounded.Lock,
-                        title = "\u5e94\u7528\u9501",
-                        value = appLockStatusText
-                    ) {
-                        mainNavController.navigate("appLockSetting")
-                    }
-                    SettingsRow(Icons.Rounded.CloudSync, "数据备份", "备份与恢复应用设置") {
-                        mainNavController.navigate("backupRestore")
-                    }
-                }
-            }
-            item {
-                SettingsSection(title = "网络与数据") {
-                    SettingsRow(
-                        Icons.Rounded.Dns,
-                        "DoH",
-                        if (dohStatus.active) "已启用 · ${dohStatus.serverName}" else "未启用",
-                    ) {
-                        mainNavController.navigate("dohSetting")
-                    }
-                    SettingsRow(
-                        Icons.Rounded.Api,
-                        "\u6570\u636e\u6e90",
-                        comicApiSourceTextMap[localSetting.comicApiSource].orEmpty()
-                    ) {
-                        openSetting(SettingType.ComicApiSource)
-                    }
-                    if (localSetting.comicApiSource == COMIC_API_SOURCE_NETWORK || localSetting.comicApiSource == COMIC_API_SOURCE_MIXED) {
-                        SettingsRow(Icons.Rounded.Api, "API", localSetting.api) {
-                            openSetting(SettingType.Api)
-                        }
-                        SettingsRow(Icons.Rounded.Image, "\u56fe\u7247\u7ebf\u8def", "\u7ebf\u8def ${localSetting.shunt}") {
-                            openSetting(SettingType.Shunt)
-                        }
-                    }
-                    if (localSetting.comicApiSource == COMIC_API_SOURCE_BUILTIN || localSetting.comicApiSource == COMIC_API_SOURCE_MIXED) {
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Recommend,
-                            title = "\u504f\u597d\u63a8\u8350",
-                            value = localSetting.preferenceRecommendEnabled,
-                            onCheckedChange = { localSettingManager.updatePreferenceRecommendEnabled(it) }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                item(key = "settings-title") { SettingsPageHeading("设置") }
+                groups.forEach { group ->
+                    item(key = "group:${group.name}") { SettingsMenuHeading(group.name) }
+                    val visibleEntries = group.entries.filter { it.availability }
+                    itemsIndexed(visibleEntries, key = { _, entry -> entry.title }) { index, entry ->
+                        SettingsMenuRow(
+                            icon = entry.icon,
+                            title = entry.title,
+                            subtitle = entry.subtitle,
+                            highlighted = activeResult?.title == entry.title,
+                            matched = entry.title in matchedTitles,
+                            shape = settingsRowShape(index, visibleEntries.lastIndex),
+                            checked = entry.checked,
+                            onCheckedChange = entry.onCheckedChange,
+                            onClick = entry.onClick?.let { action ->
+                                { if (searchOpen) keyboard?.hide(); action() }
+                            },
                         )
-                        if (localSetting.preferenceRecommendEnabled) {
-                            Text(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                text = "\u5f00\u542f\u540e\u5c06\u8bf7\u6c42\u7f51\u7edc API \u83b7\u53d6\u57fa\u4e8e\u767b\u5f55\u8d26\u53f7\u7684\u4e2a\u6027\u5316\u63a8\u8350\uff0c\u53ef\u80fd\u4e0d\u7a33\u5b9a",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            SettingsRow(
-                                icon = Icons.Rounded.Source,
-                                title = "\u63a8\u8350\u6e90",
-                                value = if (localSetting.recommendSource == "builtin") "\u5185\u7f6e API \u63a8\u8350" else "\u7f51\u7edc API \u63a8\u8350"
-                            ) {
-                                openSetting(SettingType.RecommendSource)
-                            }
-                        }
-                        SettingsRow(
-                            icon = Icons.Rounded.Block,
-                            title = "\u9996\u9875\u6807\u7b7e\u6392\u9664",
-                            value = if (localSetting.homeExcludedTags.isEmpty()) "\u672a\u8bbe\u7f6e" else "${localSetting.homeExcludedTags.size} \u4e2a\u6807\u7b7e"
-                        ) {
-                            showHomeExcludedTagsDialog = true
-                        }
                     }
                 }
             }
-            item {
-                SettingsSection(title = "阅读与缓存") {
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.Download,
-                        title = "长按阅读图片保存",
-                        value = localSetting.readerLongPressSaveEnabled,
-                        onCheckedChange = localSettingManager::updateReaderLongPressSaveEnabled,
-                    )
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.DarkMode,
-                        title = "跟随系统调整阅读亮度",
-                        value = localSetting.readerBrightnessEnabled,
-                        onCheckedChange = localSettingManager::updateReaderBrightnessEnabled,
-                    )
-                    if (localSetting.readerBrightnessEnabled) {
-                        ReaderBrightnessControls(
+        }
+        activeGroup?.let { group ->
+            val title = when (group) {
+                "display" -> "界面显示"
+                "recommend" -> "首页推荐"
+                "memory" -> "阅读记忆"
+                "gestures" -> "翻页与手势"
+                "brightness" -> "阅读亮度"
+                "images" -> "图片加载"
+                "cache" -> "缓存策略"
+                "notifications" -> "通知管理"
+                else -> "AI"
+            }
+            val highlightedChild = activeResult?.takeIf { it.title == title }?.child
+            SettingsGroupDialog(title, onDismiss = { activeGroup = null }) {
+                when (group) {
+                    "display" -> {
+                        SettingsMenuRow(Icons.Rounded.Image, "作者位置显示漫画编号", checked = localSetting.showComicIdAsSubtitle, onCheckedChange = localSettingManager::updateShowComicIdAsSubtitle)
+                        SettingsMenuRow(Icons.Rounded.EventAvailable, "开屏加载动画", checked = localSetting.splashLoadingEnabled, onCheckedChange = localSettingManager::updateSplashLoadingEnabled)
+                    }
+                    "memory" -> {
+                        SettingsMenuRow(Icons.AutoMirrored.Rounded.MenuBook, "漫画阅读进度", "重新打开漫画时继续上次阅读", highlighted = highlightedChild == "漫画阅读进度", checked = localSetting.comicReadingMemoryEnabled, onCheckedChange = localSettingManager::updateComicReadingMemoryEnabled)
+                        SettingsMenuRow(Icons.Rounded.History, "已读章节状态", "在章节列表标记已经阅读的章节", highlighted = highlightedChild == "已读章节状态", checked = localSetting.chapterReadingMemoryEnabled, onCheckedChange = localSettingManager::updateChapterReadingMemoryEnabled)
+                    }
+                    "gestures" -> {
+                        SettingsMenuRow(Icons.Rounded.Tune, "点击翻图", if (localSetting.readTapMode == "side") "左右两侧" else "默认区域", onClick = { openSetting(SettingType.ReadTapMode) })
+                        SettingsMenuRow(Icons.AutoMirrored.Rounded.VolumeUp, "音量键翻页", checked = localSetting.volumeKeyPageTurningEnabled, onCheckedChange = localSettingManager::updateVolumeKeyPageTurningEnabled)
+                        SettingsMenuRow(Icons.Rounded.Download, "长按图片保存", checked = localSetting.readerLongPressSaveEnabled, onCheckedChange = localSettingManager::updateReaderLongPressSaveEnabled)
+                    }
+                    "brightness" -> {
+                        SettingsMenuRow(Icons.Rounded.DarkMode, "跟随系统调整阅读亮度", checked = localSetting.readerBrightnessEnabled, onCheckedChange = localSettingManager::updateReaderBrightnessEnabled)
+                        if (localSetting.readerBrightnessEnabled) ReaderBrightnessControls(
                             light = localSetting.readerLightBrightnessPercent,
                             dark = localSetting.readerDarkBrightnessPercent,
                             onChange = localSettingManager::updateReaderBrightness,
                         )
                     }
-                    SettingsRow(Icons.Rounded.Tune, "\u56fe\u7247\u9884\u52a0\u8f7d", prefetchText(localSetting.prefetchCount)) {
-                        openSetting(SettingType.PrefetchCount)
+                    "images" -> {
+                        SettingsMenuRow(Icons.Rounded.Tune, "图片预加载", prefetchText(localSetting.prefetchCount), onClick = { openSetting(SettingType.PrefetchCount) })
+                        SettingsMenuRow(Icons.Rounded.Memory, "图片内存优化", "限制并发解码，降低内存占用", checked = localSetting.readMemoryOptEnabled, onCheckedChange = localSettingManager::updateReadMemoryOptEnabled)
+                        if (localSetting.readMemoryOptEnabled) SettingsMenuRow(Icons.Rounded.Memory, "并发解码数", "${localSetting.readDecodeConcurrency} 个任务", onClick = { openSetting(SettingType.ReadDecodeConcurrency) })
                     }
-                    SettingsRow(Icons.AutoMirrored.Rounded.MenuBook, "\u9605\u8bfb\u6a21\u5f0f", readModeText(localSetting.readMode)) {
-                        openSetting(SettingType.ReadMode)
-                    }
-                    SettingsRow(
-                        Icons.Rounded.Tune,
-                        "\u70b9\u51fb\u7ffb\u56fe",
-                        if (localSetting.readTapMode == "side") "\u5de6\u53f3\u4e24\u4fa7" else "\u9ed8\u8ba4\u533a\u57df"
-                    ) {
-                        openSetting(SettingType.ReadTapMode)
-                    }
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.Image,
-                        title = "作者显示漫画编号",
-                        value = localSetting.showComicIdAsSubtitle,
-                        onCheckedChange = localSettingManager::updateShowComicIdAsSubtitle
-                    )
-                    SettingsSwitchRow(
-                        icon = Icons.AutoMirrored.Rounded.MenuBook,
-                        title = "漫画阅读记忆",
-                        value = localSetting.comicReadingMemoryEnabled,
-                        onCheckedChange = localSettingManager::updateComicReadingMemoryEnabled
-                    )
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.History,
-                        title = "章节阅读记忆",
-                        value = localSetting.chapterReadingMemoryEnabled,
-                        onCheckedChange = localSettingManager::updateChapterReadingMemoryEnabled
-                    )
-                    SettingsSwitchRow(
-                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                        title = "音量键翻页",
-                        value = localSetting.volumeKeyPageTurningEnabled,
-                        onCheckedChange = localSettingManager::updateVolumeKeyPageTurningEnabled
-                    )
-                    SettingsRow(
-                        icon = Icons.Rounded.Image,
-                        title = "封面缓存时长",
-                        value = coverCacheDurationText(localSetting.coverCacheDurationHours),
-                    ) {
-                        openSetting(SettingType.CoverCacheDuration)
-                    }
-                    SettingsRow(
-                        Icons.Rounded.Download,
-                        "缓存检查",
-                        cacheIntegrityCheckText(localSetting.cacheIntegrityCheckMode),
-                    ) {
-                        openSetting(SettingType.CacheIntegrityCheck)
-                    }
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.Memory,
-                        title = "\u56fe\u7247\u5185\u5b58\u4f18\u5316",
-                        value = localSetting.readMemoryOptEnabled,
-                        onCheckedChange = { localSettingManager.updateReadMemoryOptEnabled(it) }
-                    )
-                    if (localSetting.readMemoryOptEnabled) {
-                        Text(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            text = "\u5f00\u542f\u540e\u9650\u5236\u5e76\u53d1\u89e3\u7801\u6570\u5e76\u964d\u4f4e\u91c7\u6837\u7387\uff0c\u7f13\u89e3\u4f4e\u7aef\u8bbe\u5907 OOM\uff1b\u63a8\u8350\u503c 2",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    "recommend" -> {
+                        SettingsMenuRow(Icons.Rounded.Recommend, "首页个性化推荐", "使用阅读偏好中的标签顺序", checked = localSetting.preferenceRecommendEnabled, onCheckedChange = { enabled ->
+                            if (enabled && !isLogin) { activeGroup = null; mainNavController.navigate("login") }
+                            else localSettingManager.updatePreferenceRecommendEnabled(enabled)
+                        })
+                        SettingsMenuRow(Icons.Filled.ThumbUp, "显示推荐赞踩", if (!isLogin) "登录后可开启" else if (!localSetting.preferenceRecommendEnabled) "开启个性化推荐后可用" else null,
+                            checked = localSetting.preferenceRecommendEnabled && localSetting.recommendationFeedbackEnabled,
+                            onCheckedChange = (localSettingManager::updateRecommendationFeedbackEnabled).takeIf { isLogin && localSetting.preferenceRecommendEnabled },
                         )
-                        SettingsRow(
-                            icon = Icons.Rounded.Memory,
-                            title = "\u5e76\u53d1\u89e3\u7801\u6570",
-                            value = "\u63a8\u8350 ${localSetting.readDecodeConcurrency}"
-                        ) {
-                            openSetting(SettingType.ReadDecodeConcurrency)
-                        }
+                        SettingsMenuRow(Icons.Rounded.Tune, "阅读偏好", "管理标签顺序和推荐用标签数", onClick = {
+                            activeGroup = null
+                            mainNavController.navigate(if (isLogin) "readingPreference" else "login")
+                        })
                     }
-                    SettingsRow(
-                        icon = Icons.Rounded.Download,
-                        title = "缓存路径",
-                        value = if (localSetting.downloadTreeUri.isBlank()) "默认路径" else "自定义路径"
-                    ) {
-                        if (migrationActive) hiddenMigrationWorkId = null else showCachePathDialog = true
+                    "cache" -> {
+                        SettingsMenuRow(Icons.Rounded.Image, "封面缓存时长", coverCacheDurationText(localSetting.coverCacheDurationHours), onClick = { openSetting(SettingType.CoverCacheDuration) })
+                        SettingsMenuRow(Icons.Rounded.Download, "缓存完整性检查", cacheIntegrityCheckText(localSetting.cacheIntegrityCheckMode), onClick = { openSetting(SettingType.CacheIntegrityCheck) })
                     }
-                    SettingsRow(Icons.Rounded.CleaningServices, "缓存清理", "清理图片、漫画等缓存文件") {
-                        mainNavController.navigate("cacheCleanup")
+                    "notifications" -> {
+                        SettingsMenuRow(Icons.Rounded.Notifications, "漫画缓存通知", notificationText(localSetting), onClick = { openSetting(SettingType.NotificationManagement) })
+                        SettingsMenuRow(Icons.Rounded.CloudSync, "缓存迁移进度通知", checked = localSetting.showCacheMigrationNotification, onCheckedChange = localSettingManager::updateShowCacheMigrationNotification)
                     }
-                }
-            }
-            item {
-                SettingsSection(title = "通知与后台") {
-                    SettingsRow(Icons.Rounded.Notifications, "\u901a\u77e5\u7ba1\u7406", notificationText(localSetting)) {
-                        openSetting(SettingType.NotificationManagement)
-                    }
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.CloudSync,
-                        title = "缓存迁移进度通知",
-                        value = localSetting.showCacheMigrationNotification,
-                        onCheckedChange = localSettingManager::updateShowCacheMigrationNotification,
-                    )
-                }
-            }
-            item {
-                SettingsSection(title = "通用") {
-                    SettingsSwitchRow(
-                        icon = Icons.Rounded.EventAvailable,
-                        title = "\u81ea\u52a8\u7b7e\u5230",
-                        value = localSetting.autoSignInEnabled,
-                        onCheckedChange = { localSettingManager.updateAutoSignInEnabled(it) }
-                    )
-                    SettingsRow(Icons.Rounded.BugReport, "\u67e5\u770b\u65e5\u5fd7", "\u8c03\u8bd5\u548c\u9519\u8bef\u4fe1\u606f") {
-                        mainNavController.navigate("logViewer")
-                    }
-                    SettingsRow(Icons.Rounded.Psychology, "\u4eba\u683c\u9762\u5177", "\u81ea\u5b9a\u4e49 AI \u540d\u5b57\u3001\u804c\u4e1a\u3001\u7b80\u4ecb\u7b49") {
-                        mainNavController.navigate("personaManager")
-                    }
-                    SettingsRow(Icons.Rounded.SystemUpdate, "\u68c0\u67e5\u66f4\u65b0", "\u67e5\u770b GitHub Release \u6700\u65b0\u7248\u672c") {
-                        mainNavController.navigate("checkUpdate")
-                    }
-                    SettingsRow(Icons.Rounded.Info, "\u5173\u4e8e", "\u5e94\u7528\u7248\u672c\u548c\u4ed3\u5e93") {
-                        mainNavController.navigate("about")
+                    "ai" -> {
+                        SettingsMenuRow(Icons.Rounded.Psychology, "显示 AI 入口", checked = localSetting.showAiEntry, onCheckedChange = localSettingManager::updateShowAiEntry)
+                        SettingsMenuRow(Icons.Rounded.Psychology, "人格面具", "自定义 AI 角色", onClick = { activeGroup = null; mainNavController.navigate("personaManager") })
                     }
                 }
             }
         }
-
         if (isOpenSettingSelectDialog) {
             SettingSelectDialogContent(
                 settingType = settingType,
@@ -572,6 +543,71 @@ fun LocalSettingScreen(
     }
 }
 
+private data class SettingsGroup(val name: String, val entries: List<SettingEntry>)
+
+private data class SettingEntry(
+    val title: String,
+    val icon: ImageVector,
+    val subtitle: String? = null,
+    val keywords: String = "",
+    val availability: Boolean = true,
+    val checked: Boolean? = null,
+    val onCheckedChange: ((Boolean) -> Unit)? = null,
+    val onClick: (() -> Unit)? = null,
+)
+
+private data class SettingsSearchResult(val group: String, val title: String, val child: String? = null)
+
+private val nestedSettingSearchLabels = mapOf(
+    "界面显示" to listOf("作者位置显示漫画编号" to "作者 JM ID", "开屏加载动画" to "启动 骨架屏"),
+    "首页推荐" to listOf("首页个性化推荐" to "精选 收藏 标签", "显示推荐赞踩" to "喜欢 少推荐 反馈", "阅读偏好" to "标签数量"),
+    "阅读记忆" to listOf("漫画阅读进度" to "漫画阅读记忆 继续阅读 断点", "已读章节状态" to "章节阅读记忆 已读"),
+    "翻页与手势" to listOf("点击翻图" to "点击翻页 双击", "音量键翻页" to "音量按键", "长按图片保存" to "长按阅读图片保存"),
+    "阅读亮度" to listOf("跟随系统调整阅读亮度" to "调光 日间 夜间"),
+    "图片加载" to listOf("图片预加载" to "提前加载", "图片内存优化" to "OOM 性能", "并发解码数" to "解码数量"),
+    "缓存策略" to listOf("封面缓存时长" to "过期", "缓存完整性检查" to "校验"),
+    "通知管理" to listOf("漫画缓存通知" to "漫画名 通知栏", "缓存迁移进度通知" to "进度"),
+    "AI" to listOf("显示 AI 入口" to "显示AI", "人格面具" to "AI 角色"),
+)
+
+private fun findSettings(groups: List<SettingsGroup>, query: String): List<SettingsSearchResult> {
+    val terms = query.trim().split(Regex("\\s+")).filter(String::isNotEmpty)
+    if (terms.isEmpty()) return emptyList()
+    return groups.flatMap { group ->
+        group.entries.filter { it.availability }.flatMap { entry ->
+            val path = listOf(group.name, entry.title)
+            val children = nestedSettingSearchLabels[entry.title].orEmpty()
+                .filter { (title, keywords) ->
+                    val child = listOf(title, keywords)
+                    terms.any { term -> child.any { it.contains(term, ignoreCase = true) } } &&
+                        terms.all { term -> (path + child).any { it.contains(term, ignoreCase = true) } }
+                }
+            if (children.isNotEmpty() && !entry.title.equals(query.trim(), ignoreCase = true)) {
+                children.map { (title, _) -> SettingsSearchResult(group.name, entry.title, title) }
+            } else if (terms.all { term ->
+                    (path + listOf(entry.keywords, entry.subtitle.orEmpty())).any { it.contains(term, ignoreCase = true) }
+                }
+            ) {
+                listOf(SettingsSearchResult(group.name, entry.title))
+            } else {
+                emptyList()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroupDialog(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) { SettingsMenuGroup(content = content) }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
+}
+
 @Composable
 private fun SettingSelectDialogContent(
     settingType: SettingType,
@@ -610,12 +646,6 @@ private fun SettingSelectDialogContent(
     }
     val apiSelectOptionList by remember(localSetting.apiList) {
         derivedStateOf { localSetting.apiList.map { SelectOption(it.removePrefix("https://"), it) } }
-    }
-    val recommendSourceOptionList = remember {
-        listOf(
-            SelectOption("\u5185\u7f6e API \u63a8\u8350", "builtin"),
-            SelectOption("\u7f51\u7edc API \u63a8\u8350", "network")
-        )
     }
     val comicApiSourceOptionList by remember(localSetting.comicApiSourceList) {
         derivedStateOf {
@@ -704,7 +734,6 @@ private fun SettingSelectDialogContent(
             is SettingType.ReadMode -> readModeOptionList
             is SettingType.ReadTapMode -> readTapModeOptionList
             is SettingType.NotificationManagement -> notificationOptionList
-            is SettingType.RecommendSource -> recommendSourceOptionList
             is SettingType.ReadDecodeConcurrency -> readDecodeConcurrencyOptionList
             is SettingType.CacheIntegrityCheck -> cacheIntegrityCheckOptionList
             is SettingType.AllGridColumns, is SettingType.CoverCacheDuration -> emptyList()
@@ -733,7 +762,6 @@ private fun SettingSelectDialogContent(
                         showName = it == NOTIFICATION_ON_WITH_NAME
                     )
                 }
-                is SettingType.RecommendSource -> localSettingManager.updateRecommendSource(it)
                 is SettingType.ReadDecodeConcurrency -> localSettingManager.updateReadDecodeConcurrency(it.toIntOrNull() ?: 2)
                 is SettingType.CacheIntegrityCheck -> localSettingManager.updateCacheIntegrityCheckMode(it)
                 is SettingType.AllGridColumns, is SettingType.CoverCacheDuration -> Unit
@@ -997,128 +1025,6 @@ private fun HomeExcludedTagsDialog(
     )
 }
 
-@Composable
-private fun SettingsSection(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            modifier = Modifier.padding(horizontal = 4.dp),
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary
-        )
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-        ) {
-            Column(content = content)
-        }
-    }
-}
-
-@Composable
-private fun SettingsRow(
-    icon: ImageVector,
-    title: String,
-    value: String,
-    onClick: () -> Unit
-) {
-    SettingsBaseRow(
-        icon = icon,
-        title = title,
-        value = value,
-        onClick = onClick,
-        trailingContent = {
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    )
-}
-
-@Composable
-private fun SettingsSwitchRow(
-    icon: ImageVector,
-    title: String,
-    value: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    SettingsBaseRow(
-        icon = icon,
-        title = title,
-        value = if (value) "\u5f00\u542f" else "\u5173\u95ed",
-        onClick = { onCheckedChange(!value) },
-        trailingContent = {
-            Switch(
-                checked = value,
-                onCheckedChange = onCheckedChange
-            )
-        }
-    )
-}
-
-@Composable
-private fun SettingsBaseRow(
-    icon: ImageVector,
-    title: String,
-    value: String,
-    onClick: () -> Unit,
-    trailingContent: @Composable () -> Unit
-) {
-    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-    ListItem(
-        modifier = Modifier
-            .clickable(onClick = onClick)
-            .drawBehind {
-                val dividerY = size.height - 1.dp.toPx()
-                drawLine(
-                    color = dividerColor,
-                    start = Offset(72.dp.toPx(), dividerY),
-                    end = Offset(size.width, dividerY),
-                    strokeWidth = 1.dp.toPx()
-                )
-            },
-        leadingContent = {
-            Surface(
-                modifier = Modifier.size(40.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        modifier = Modifier.size(22.dp),
-                        imageVector = icon,
-                        contentDescription = null
-                    )
-                }
-            }
-        },
-        headlineContent = { Text(text = title, style = MaterialTheme.typography.bodyLarge) },
-        supportingContent = {
-            Text(
-                text = value,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        },
-        trailingContent = trailingContent,
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-    )
-}
-
 private fun prefetchText(value: Int): String {
     return when (value) {
         0 -> "\u5173\u95ed"
@@ -1163,7 +1069,6 @@ private fun settingTitle(type: SettingType): String {
         is SettingType.ReadMode -> "\u9605\u8bfb\u6a21\u5f0f"
         is SettingType.ReadTapMode -> "\u70b9\u51fb\u7ffb\u56fe"
         is SettingType.NotificationManagement -> "\u901a\u77e5\u7ba1\u7406"
-        is SettingType.RecommendSource -> "\u63a8\u8350\u6e90"
         is SettingType.AllGridColumns -> "\u7f51\u683c\u5217\u6570"
         is SettingType.CoverCacheDuration -> "封面缓存时长"
         is SettingType.ReadDecodeConcurrency -> "\u5e76\u53d1\u89e3\u7801\u6570"
@@ -1186,7 +1091,6 @@ private fun settingValue(type: SettingType, localSetting: LocalSetting): String 
             localSetting.showComicCacheNotificationName -> NOTIFICATION_ON_WITH_NAME
             else -> NOTIFICATION_ON_WITHOUT_NAME
         }
-        is SettingType.RecommendSource -> localSetting.recommendSource
         is SettingType.AllGridColumns -> ""
         is SettingType.CoverCacheDuration -> ""
         is SettingType.ReadDecodeConcurrency -> "${localSetting.readDecodeConcurrency}"

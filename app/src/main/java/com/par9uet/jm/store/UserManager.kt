@@ -25,6 +25,9 @@ class UserManager(
     private val _userState = MutableStateFlow(CommonUIState<User>())
     val userState = _userState.asStateFlow()
 
+    private val _favoriteComicStatus = MutableStateFlow<Map<Int, Boolean>>(emptyMap())
+    val favoriteComicStatus = _favoriteComicStatus.asStateFlow()
+
     val isLoginState = _userState.map { (it.data?.id ?: 0) > 0 }
 
     private val appTaskInfo = AppTaskInfo(
@@ -33,6 +36,9 @@ class UserManager(
     )
 
     fun updateUser(user: User) {
+        if (_userState.value.data?.id != user.id) {
+            _favoriteComicStatus.value = emptyMap()
+        }
         _userState.update {
             it.copy(
                 data = user
@@ -41,12 +47,28 @@ class UserManager(
         userStorage.set(user)
     }
 
+    fun rememberFavoriteComicIds(ids: Collection<Int>) {
+        val favoriteStatuses = ids.asSequence()
+            .filter { it > 0 }
+            .associateWith { true }
+        if (favoriteStatuses.isNotEmpty()) {
+            _favoriteComicStatus.update { it + favoriteStatuses }
+        }
+    }
+
+    fun setFavoriteComicStatus(comicId: Int, isFavorite: Boolean) {
+        if (comicId > 0) {
+            _favoriteComicStatus.update { it + (comicId to isFavorite) }
+        }
+    }
+
     fun clearUser() {
         _userState.update {
             it.copy(
                 data = User.create()
             )
         }
+        _favoriteComicStatus.value = emptyMap()
         retrofit.clearCookie()
         userStorage.remove()
         cookieStorage.remove()

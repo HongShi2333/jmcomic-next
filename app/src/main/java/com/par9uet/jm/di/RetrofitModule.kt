@@ -35,8 +35,8 @@ val retrofitModule = module {
     single { BaseUrlInterceptor(get()) }
     single { TokenInterceptor(get()) }
     single { InitInterceptor(get()) }
-    single { ToastInterceptor(get()) }
-    single { ResponseConverterFactory(get()) }
+    single { ToastInterceptor() }
+    single { ResponseConverterFactory() }
     single { PrimitiveToRequestBodyConverterFactory() }
     single { ScalarsConverterFactory.create() }
 }

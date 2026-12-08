@@ -5,6 +5,7 @@ import com.par9uet.jm.data.models.AiChatModel
 import com.par9uet.jm.data.models.COVER_CACHE_MAX_DURATION_HOURS
 import com.par9uet.jm.data.models.LauncherDisguise
 import com.par9uet.jm.data.models.LocalSetting
+import com.par9uet.jm.data.models.PREVIOUS_RELEASE_COMIC_API_DOMAINS
 import com.par9uet.jm.storage.LocalSettingStorage
 import com.par9uet.jm.task.AppInitTask
 import com.par9uet.jm.task.AppTaskInfo
@@ -35,7 +36,19 @@ class LocalSettingManager(
         updateSetting { it.copy(downloadTreeUri = uri) }
 
     fun updatePreferenceRecommendEnabled(enabled: Boolean) =
-        updateSetting { it.copy(preferenceRecommendEnabled = enabled) }
+        updateSetting {
+            it.copy(
+                preferenceRecommendEnabled = enabled,
+                recommendationFeedbackEnabled = if (enabled) it.recommendationFeedbackEnabled else false,
+            )
+        }
+
+    fun updateRecommendationFeedbackEnabled(enabled: Boolean) =
+        updateSetting {
+            it.copy(
+                recommendationFeedbackEnabled = enabled && it.preferenceRecommendEnabled,
+            )
+        }
 
     fun updateOnboardingCompleted(completed: Boolean) =
         updateSetting { it.copy(onboardingCompleted = completed) }
@@ -50,6 +63,90 @@ class LocalSettingManager(
         updateSetting { it.copy(recommendSource = source) }
 
     fun updateApi(api: String) = updateSetting { it.copy(api = api) }
+
+    fun updateApiAutoRoutingEnabled(enabled: Boolean) =
+        updateSetting { setting ->
+            setting.copy(
+                apiAutoRoutingEnabled = enabled,
+                apiManualSelectedDomains = if (!enabled) {
+                    (listOf(setting.api) + setting.apiManualSelectedDomains).distinct()
+                } else {
+                    setting.apiManualSelectedDomains
+                },
+            )
+        }
+
+    fun updateApiManualSelectedDomains(domains: List<String>) =
+        updateSetting { setting ->
+            val validDomains = (setting.apiList + setting.api + PREVIOUS_RELEASE_COMIC_API_DOMAINS)
+                .map { it.trim().removeSuffix("/") }
+                .toSet()
+            val selected = domains
+                .map { it.trim().removeSuffix("/") }
+                .filter { it in validDomains }
+                .distinct()
+                .ifEmpty { listOf(setting.api) }
+            setting.copy(
+                apiManualSelectedDomains = selected,
+                api = selected.first(),
+            )
+        }
+
+    fun updateApiAutoCheckResults(
+        availableDomains: List<String>,
+        unavailableDomains: List<String>,
+        preferredDomain: String? = null,
+    ) =
+        updateSetting { setting ->
+            val knownDomains = (setting.apiList + setting.api + PREVIOUS_RELEASE_COMIC_API_DOMAINS)
+                .map { it.trim().removeSuffix("/") }
+                .toSet()
+            val available = availableDomains
+                .map { it.trim().removeSuffix("/") }
+                .filter { it in knownDomains }
+                .distinct()
+            val unavailable = unavailableDomains
+                .map { it.trim().removeSuffix("/") }
+                .filter { it in knownDomains && it !in available }
+                .distinct()
+            val preferred = preferredDomain
+                ?.trim()
+                ?.removeSuffix("/")
+                ?.takeIf { it in available }
+            setting.copy(
+                api = if (setting.apiAutoRoutingEnabled) preferred ?: setting.api else setting.api,
+                apiAutoRouteOrder = available,
+                apiAutoUnavailableDomains = unavailable,
+            )
+        }
+
+    fun recordSuccessfulApiRoute(domain: String) =
+        updateSetting { setting ->
+            val normalizedDomain = domain.trim().removeSuffix("/")
+            if (!setting.apiAutoRoutingEnabled && setting.comicApiSource != "network") {
+                setting
+            } else if (setting.comicApiSource != "network" && setting.apiAutoRoutingEnabled) {
+                val updatedOrder = (listOf(normalizedDomain) + setting.apiAutoRouteOrder)
+                    .distinct()
+                if (setting.api == normalizedDomain &&
+                    setting.apiAutoRouteOrder == updatedOrder &&
+                    normalizedDomain !in setting.apiAutoUnavailableDomains
+                ) {
+                    setting
+                } else {
+                    setting.copy(
+                        api = normalizedDomain,
+                        apiAutoRouteOrder = updatedOrder,
+                        apiAutoUnavailableDomains = setting.apiAutoUnavailableDomains
+                            .filterNot { it == normalizedDomain },
+                    )
+                }
+            } else if (setting.api == normalizedDomain) {
+                setting
+            } else {
+                setting.copy(api = normalizedDomain)
+            }
+        }
 
     fun updateDohEnabled(enabled: Boolean) =
         updateSetting { it.copy(dohEnabled = enabled) }
@@ -126,6 +223,9 @@ class LocalSettingManager(
         updateSetting { it.copy(launcherDisguise = disguise.id) }
         launcherDisguiseApplier.apply(disguise)
     }
+
+    fun updateBackgroundPrivacyEnabled(enabled: Boolean) =
+        updateSetting { it.copy(backgroundPrivacyEnabled = enabled) }
 
     fun updateWoodenFishCount(count: Long) =
         updateSetting { it.copy(woodenFishCount = count.coerceAtLeast(0L)) }

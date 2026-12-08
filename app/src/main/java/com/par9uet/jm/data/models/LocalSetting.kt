@@ -13,6 +13,49 @@ const val CACHE_INTEGRITY_CHECK_PARTIAL = "partial"
 const val CACHE_INTEGRITY_CHECK_FULL = "full"
 const val COVER_CACHE_MAX_DURATION_HOURS = 72
 const val DEFAULT_COVER_CACHE_DURATION_HOURS = 24
+val CURRENT_COMIC_API_DOMAINS = listOf(
+    "https://www.cdngwc.net",
+    "https://www.cdngwc.club",
+    "https://www.cdngwc.cc",
+    "https://www.cdnhjk.net",
+)
+/** API hosts shipped by 1.2.6; keep them as hidden read/API fallbacks for old installs. */
+val PREVIOUS_RELEASE_COMIC_API_DOMAINS = listOf(
+    "https://www.cdnhth.club",
+    "https://www.cdnmhwscc.vip",
+    "https://www.jmapiproxyxxx.vip",
+    "https://www.cdnxxx-proxy.xyz",
+    "https://www.jmeadpoolcdn.life",
+)
+
+/**
+ * Keep domains saved by older releases: a domain that is no longer the default
+ * can still be the only working chapter-template host for a user's region.
+ */
+fun mergeComicApiDomains(savedApiList: List<String>): List<String> =
+    (savedApiList + CURRENT_COMIC_API_DOMAINS)
+        .map { it.trim().removeSuffix("/") }
+        .filter(String::isNotBlank)
+        .distinct()
+
+fun apiDomainsForRouting(setting: LocalSetting): List<String> {
+    val configured = if (setting.apiAutoRoutingEnabled) {
+        // A user-triggered health check saves usable domains in measured
+        // latency order. Before the first check, preserve the current host.
+        val unavailable = setting.apiAutoUnavailableDomains.toSet()
+        setting.apiAutoRouteOrder +
+            (listOf(setting.api) + setting.apiList + PREVIOUS_RELEASE_COMIC_API_DOMAINS)
+                .filterNot { it in unavailable || it in setting.apiAutoRouteOrder } +
+            (setting.apiList + PREVIOUS_RELEASE_COMIC_API_DOMAINS)
+                .filter { it in unavailable }
+    } else {
+        listOf(setting.api) + setting.apiManualSelectedDomains
+    }
+    return configured
+        .map { it.trim().removeSuffix("/") }
+        .filter(String::isNotBlank)
+        .distinct()
+}
 
 data class BlockedTagTemplate(
     val name: String = "",
@@ -30,14 +73,14 @@ data class LocalSetting(
     val downloadTreeUri: String = "",
     // 偏好推荐开关：开启后将请求网络 API 获取基于登录账号的个性化推荐，可能不稳定
     val preferenceRecommendEnabled: Boolean = false,
-    val apiList: List<String> = listOf(
-        "https://www.cdnhth.club",
-        "https://www.cdnmhwscc.vip",
-        "https://www.jmapiproxyxxx.vip",
-        "https://www.cdnxxx-proxy.xyz",
-        "https://www.jmeadpoolcdn.life"
-    ),
+    // 推荐反馈按钮依赖个性化推荐与登录状态。
+    val recommendationFeedbackEnabled: Boolean = true,
+    val apiList: List<String> = CURRENT_COMIC_API_DOMAINS,
     val api: String = apiList[0],
+    val apiAutoRoutingEnabled: Boolean = true,
+    val apiManualSelectedDomains: List<String> = listOf(api),
+    val apiAutoRouteOrder: List<String> = emptyList(),
+    val apiAutoUnavailableDomains: List<String> = emptyList(),
     // DoH is off by default. It can be started manually or restored on app startup.
     val dohEnabled: Boolean = false,
     val dohAutoStart: Boolean = false,
@@ -82,6 +125,8 @@ data class LocalSetting(
     // 封面缓存复用时长：0 表示不缓存，最高三天。
     val coverCacheDurationHours: Int = DEFAULT_COVER_CACHE_DURATION_HOURS,
     val launcherDisguise: String = "default",
+    // 切换到后台时遮挡页面并禁止任务预览截图，默认开启。
+    val backgroundPrivacyEnabled: Boolean = true,
     // 胁迫页木鱼累计次数及其反馈开关。
     val woodenFishCount: Long = 0L,
     val woodenFishSoundEnabled: Boolean = true,

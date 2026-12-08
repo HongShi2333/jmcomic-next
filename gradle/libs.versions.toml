@@ -27,18 +27,39 @@ ksp = "2.3.4"
 room = "2.8.4"
 workRuntimeKtx = "2.11.1"
 desugarJdkLibs = "2.1.4"
-jmcomicApiJava = "1.1.6"
+desugarJdkLibsNio = "2.1.4"
+jmcomicApiJava = "v1.1.13"
+
+# The phone app targets Android 5.0 (API 21). Keep its UI/runtime dependency
+# line separate from the newer wearable/root apps in this multi-app build.
+coreKtxAndroid5 = "1.15.0"
+activityComposeAndroid5 = "1.9.3"
+lifecycleRuntimeKtxAndroid5 = "2.8.7"
+composeBomAndroid5 = "2025.10.01"
+materialIconsExtendedAndroid5 = "1.7.6"
+navigationRuntimeKtxAndroid5 = "2.8.5"
+navigationComposeAndroid5 = "2.8.5"
+paging3Android5 = "3.3.5"
+calendarAndroid5 = "2.7.0"
+roomAndroid5 = "2.7.2"
+workRuntimeKtxAndroid5 = "2.9.1"
+koinVersionAndroid5 = "4.1.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-core-ktx-android5 = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtxAndroid5" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }
 androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycleRuntimeKtx" }
+androidx-lifecycle-runtime-ktx-android5 = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtxAndroid5" }
+androidx-lifecycle-runtime-compose-android5 = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycleRuntimeKtxAndroid5" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-activity-compose-android5 = { group = "androidx.activity", name = "activity-compose", version.ref = "activityComposeAndroid5" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-compose-bom-android5 = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBomAndroid5" }
 androidx-ui = { group = "androidx.compose.ui", name = "ui" }
 androidx-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
 androidx-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
@@ -48,6 +69,8 @@ androidx-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit
 androidx-material3 = { group = "androidx.compose.material3", name = "material3" }
 androidx-navigation-runtime-ktx = { group = "androidx.navigation", name = "navigation-runtime-ktx", version.ref = "navigationRuntimeKtx" }
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
+androidx-navigation-runtime-ktx-android5 = { group = "androidx.navigation", name = "navigation-runtime-ktx", version.ref = "navigationRuntimeKtxAndroid5" }
+androidx-navigation-compose-android5 = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationComposeAndroid5" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -56,19 +79,33 @@ retrofit = { group = "com.squareup.retrofit2", name = "retrofit", version.ref = 
 retrofit-converter-gson = { group = "com.squareup.retrofit2", name = "converter-gson", version.ref = "retrofit-converter-gson" }
 retrofit-converter-scalars = { group = "com.squareup.retrofit2", name = "converter-scalars", version.ref = "retrofit-converter-scalars" }
 material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended", version.ref = "material-icons-extended" }
+material-icons-extended-android5 = { group = "androidx.compose.material", name = "material-icons-extended", version.ref = "materialIconsExtendedAndroid5" }
 koin-androidx-compose = { group = "io.insert-koin", name = "koin-androidx-compose", version.ref = "koin-version" }
 koin-androidx-compose-navigation = { group = "io.insert-koin", name = "koin-androidx-compose-navigation", version.ref = "koin-version" }
 koin-androidx-workmanager = { group = "io.insert-koin", name = "koin-androidx-workmanager", version.ref = "koin-version" }
 okhttp-logging-interceptor = { group = "com.squareup.okhttp3", name = "logging-interceptor", version.ref = "okhttp-logging-interceptor"}
 paging3-runtime = { group = "androidx.paging", name = "paging-runtime", version.ref="paging3" }
 paging3-compose = { group = "androidx.paging", name = "paging-compose", version.ref="paging3" }
+paging3-runtime-android5 = { group = "androidx.paging", name = "paging-runtime", version.ref="paging3Android5" }
+paging3-compose-android5 = { group = "androidx.paging", name = "paging-compose", version.ref="paging3Android5" }
 kizitonwose-calendar = { group = "com.kizitonwose.calendar", name = "compose", version.ref = "calendar" }
+kizitonwose-calendar-android5 = { group = "com.kizitonwose.calendar", name = "compose", version.ref = "calendarAndroid5" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-paging = { group = "androidx.room", name = "room-paging", version.ref = "room" }
+androidx-room-runtime-android5 = { group = "androidx.room", name = "room-runtime", version.ref = "roomAndroid5" }
+androidx-room-compiler-android5 = { group = "androidx.room", name = "room-compiler", version.ref = "roomAndroid5" }
+androidx-room-ktx-android5 = { group = "androidx.room", name = "room-ktx", version.ref = "roomAndroid5" }
+androidx-room-paging-android5 = { group = "androidx.room", name = "room-paging", version.ref = "roomAndroid5" }
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtx" }
+androidx-work-runtime-ktx-android5 = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtxAndroid5" }
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibs" }
+desugar-jdk-libs-nio = { group = "com.android.tools", name = "desugar_jdk_libs_nio", version.ref = "desugarJdkLibsNio" }
+streamsupport-cfuture = { group = "net.sourceforge.streamsupport", name = "streamsupport-cfuture", version = "1.7.4" }
+koin-androidx-compose-android5 = { group = "io.insert-koin", name = "koin-androidx-compose", version.ref = "koinVersionAndroid5" }
+koin-androidx-compose-navigation-android5 = { group = "io.insert-koin", name = "koin-androidx-compose-navigation", version.ref = "koinVersionAndroid5" }
+koin-androidx-workmanager-android5 = { group = "io.insert-koin", name = "koin-androidx-workmanager", version.ref = "koinVersionAndroid5" }
 jmcomic-api = { group = "io.github.jukomu", name = "jmcomic-api", version.ref = "jmcomicApiJava" }
 jmcomic-core = { group = "io.github.jukomu", name = "jmcomic-core", version.ref = "jmcomicApiJava" }
 jmcomic-android-support = { group = "io.github.jukomu", name = "jmcomic-android-support", version.ref = "jmcomicApiJava" }

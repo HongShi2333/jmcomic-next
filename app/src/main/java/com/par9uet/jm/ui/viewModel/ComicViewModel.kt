@@ -11,7 +11,6 @@ import com.par9uet.jm.data.models.HomeComicSwiperItem
 import com.par9uet.jm.data.models.WeekData
 import com.par9uet.jm.repository.ComicRepository
 import com.par9uet.jm.repository.ComicTagFilter
-import com.par9uet.jm.retrofit.model.HomeSwiperComicListItemResponse
 import com.par9uet.jm.retrofit.model.NetWorkResult
 import com.par9uet.jm.retrofit.model.WeekResponse
 import com.par9uet.jm.store.LocalSettingManager
@@ -29,6 +28,10 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import com.par9uet.jm.data.models.Comic
+import com.par9uet.jm.utils.logError
 
 class ComicViewModel(
     private val comicRepository: ComicRepository,
@@ -45,46 +48,139 @@ class ComicViewModel(
     private val _homeComicState = MutableStateFlow(HomeComicUIState())
     val homeComicState = _homeComicState.asStateFlow()
     private var homeJob: Job? = null
-    private var homeSource: String? = null
-    fun getHomeComic(forceRefresh: Boolean = true) {
-        val source = localSettingManager.localSettingState.value.comicApiSource
-        if (!forceRefresh && homeSource == source &&
-            (homeJob?.isActive == true || _homeComicState.value.list.isNotEmpty())
-        ) return
-        homeJob?.cancel()
-        homeSource = source
-        homeJob = viewModelScope.launch {
-            _homeComicState.update {
-                it.copy(
-                    isLoading = true,
-                    isError = false,
-                    errorMsg = ""
-                )
-            }
-            when (val data = comicRepository.getHomeSwiperComicList { firstContent ->
-                _homeComicState.update { state ->
-                    if (state.list.isEmpty()) state.copy(
-                        list = firstContent.map { it.toHomeComicSwiperItem() },
-                        isError = false,
-                    ) else state
-                }
-            }) {
-                is NetWorkResult.Error -> {
-                    _homeComicState.update {
-                        it.copy(isError = true, errorMsg = data.message)
-                    }
-                }
+    private var recommendationJob: Job? = null
+    private var homeSource: Pair<String, String>? = null
+    private var recommendationUserId: Int? = null
+    private var recommendationPage: Int? = null
 
-                is NetWorkResult.Success<List<HomeSwiperComicListItemResponse>> -> {
-                    _homeComicState.update {
-                        it.copy(list = data.data.map { item -> item.toHomeComicSwiperItem() })
+    fun getHomeComic(
+        forceRefresh: Boolean,
+        userId: Int,
+        recommendationTags: List<String>,
+        recommendationTagWeights: Map<String, Float>,
+        randomRecommendations: Boolean,
+        dislikedComicIds: Set<Int>,
+    ) {
+        val setting = localSettingManager.localSettingState.value
+        val source = setting.comicApiSource to setting.api
+        val sourceChanged = homeSource != source
+        if (sourceChanged) {
+            homeSource = source
+            _homeComicState.value = HomeComicUIState()
+        }
+        if (forceRefresh || sourceChanged) loadHomeCategories()
+
+        val enabled = setting.preferenceRecommendEnabled && userId > 0
+        val sameUser = recommendationUserId == userId
+        val previous = if (enabled && sameUser && !sourceChanged) {
+            _homeComicState.value.list.firstOrNull { it.id == FEATURED_ID }?.list.orEmpty()
+        } else {
+            emptyList()
+        }
+        if (forceRefresh || sourceChanged || !enabled || !sameUser) {
+            recommendationJob?.cancel()
+            recommendationUserId = null
+            if (previous.isEmpty()) setFeatured(null)
+        }
+        // Preference restoration and the first favorite recount can finish
+        // after Home. Start the first batch once the account's tags arrive.
+        if (!enabled || recommendationUserId == userId ||
+            (!randomRecommendations && recommendationTags.isEmpty())
+        ) {
+            if (forceRefresh && previous.isNotEmpty()) setFeatured(null)
+            return
+        }
+
+        recommendationUserId = userId
+        val page = if (randomRecommendations) 1 else choosePersonalizedRecommendationPage()
+        setFeatured(featuredItem(previous, loading = true))
+        recommendationJob = viewModelScope.launch {
+            try {
+                val results = if (randomRecommendations) {
+                    comicRepository.getRandomHomeRecommendations()
+                } else {
+                    comicRepository.getPersonalizedHomeRecommendations(
+                        tags = recommendationTags,
+                        page = page,
+                        tagWeights = recommendationTagWeights,
+                    ) { partial ->
+                        ensureActive()
+                        val visible = partial.filterNot { it.id in dislikedComicIds }
+                        if (visible.isNotEmpty()) setFeatured(featuredItem(visible, loading = true))
                     }
                 }
-            }
-            _homeComicState.update {
-                it.copy(isLoading = false)
+                ensureActive()
+                val visible = results.filterNot { it.id in dislikedComicIds }
+                val latest = _homeComicState.value.list.firstOrNull { it.id == FEATURED_ID }?.list.orEmpty()
+                setFeatured(featuredItem(visible.ifEmpty { latest }, loading = false))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                ensureActive()
+                logError("ComicViewModel", "精选推荐加载失败：${error.javaClass.simpleName}")
+                val partial = _homeComicState.value.list.firstOrNull { it.id == FEATURED_ID }?.list.orEmpty()
+                setFeatured(featuredItem(partial, loading = false))
             }
         }
+    }
+
+    private fun loadHomeCategories() {
+        homeJob?.cancel()
+        _homeComicState.update { it.copy(isLoading = true, isError = false, errorMsg = null) }
+        homeJob = viewModelScope.launch {
+            val result = comicRepository.getHomeSwiperComicList { firstContent ->
+                ensureActive()
+                _homeComicState.update { state ->
+                    val received = firstContent.filterNot { it.id == FEATURED_ID }
+                    val categories = state.list.associateByTo(linkedMapOf()) { it.id }
+                    received.forEach { categories[it.id] = it.toHomeComicSwiperItem() }
+                    state.copy(list = categories.values.toList(), isLoading = false, isError = false)
+                }
+            }
+            ensureActive()
+            _homeComicState.update { state ->
+                when (result) {
+                    is NetWorkResult.Error -> state.copy(
+                        isLoading = false,
+                        isError = state.list.none { it.list.isNotEmpty() },
+                        errorMsg = result.message,
+                    )
+                    is NetWorkResult.Success -> state.copy(
+                        isLoading = false,
+                        list = (
+                            state.list.filter { it.id == FEATURED_ID } +
+                                result.data.filter { it.id != FEATURED_ID && it.content.isNotEmpty() }
+                                    .map { it.toHomeComicSwiperItem() } +
+                                state.list.filter { it.id != FEATURED_ID }
+                            ).distinctBy { it.id },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun setFeatured(featured: HomeComicSwiperItem?) {
+        _homeComicState.update { state ->
+            val categories = state.list.filterNot { it.id == FEATURED_ID }
+            state.copy(list = listOfNotNull(featured) + categories)
+        }
+    }
+
+    private fun featuredItem(comics: List<Comic>, loading: Boolean) =
+        HomeComicSwiperItem(FEATURED_ID, "精选推荐", comics, isLoading = loading)
+
+    private fun choosePersonalizedRecommendationPage(): Int {
+        val previous = recommendationPage
+        // Consecutive refreshes request distinct pages. The repository can
+        // fall back to page one for tags whose result sets are smaller.
+        val next = (1..PERSONALIZED_RECOMMENDATION_PAGE_COUNT).filterNot { it == previous }.random()
+        recommendationPage = next
+        return next
+    }
+
+    private companion object {
+        const val FEATURED_ID = "personalized_featured"
+        const val PERSONALIZED_RECOMMENDATION_PAGE_COUNT = 5
     }
 
     private val _searchComicFilterState = MutableStateFlow(SearchComicFilter())

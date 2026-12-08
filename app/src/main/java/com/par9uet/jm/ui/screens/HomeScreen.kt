@@ -7,7 +7,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,7 +21,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Download
@@ -30,10 +28,11 @@ import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -64,22 +63,22 @@ import com.par9uet.jm.ui.components.ComicCoverPreloadEffect
 import com.par9uet.jm.ui.components.ComicPaginationBar
 import com.par9uet.jm.ui.components.HomeCategorySortDialog
 import com.par9uet.jm.ui.components.rememberComicListPagination
-import com.par9uet.jm.ui.components.ComicSkeleton
 import com.par9uet.jm.ui.components.ScrollToTopButton
-import com.par9uet.jm.ui.components.TabSkeleton
 import com.par9uet.jm.ui.components.adaptiveComicGridCells
-import com.par9uet.jm.ui.state.rememberTabIndexState
 import com.par9uet.jm.ui.viewModel.ComicViewModel
 import com.par9uet.jm.ui.viewModel.UserViewModel
+import com.par9uet.jm.repository.organizeHomeCategories
+import com.par9uet.jm.repository.calculateReadingPreferenceWeights
+import com.par9uet.jm.data.models.recommendationTags
 import com.par9uet.jm.ui.pagingSource.COMIC_DISPLAY_PAGE_SIZE
 import com.par9uet.jm.utils.filterBlockedTags
-import com.par9uet.jm.utils.orderHomeCategories
 import coil.ImageLoader
 import org.koin.compose.getKoin
 import org.koin.compose.viewmodel.koinActivityViewModel
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import com.par9uet.jm.ui.theme.revealComicPage
 
 private const val TEXT_DISCOVER = "\u53d1\u73b0\u6f2b\u753b"
@@ -91,62 +90,6 @@ private const val TEXT_SIGN = "\u7b7e\u5230"
 private const val TEXT_EXTRACT = "\u63d0\u53d6"
 
 @Composable
-private fun HomeSkeleton(
-    onSearch: () -> Unit,
-    onDownload: () -> Unit,
-    onRecommend: () -> Unit,
-    onExtract: () -> Unit,
-    onSign: () -> Unit
-) {
-    val fakeTabSize = 6
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        HomeHeader(
-            categoryTitle = "",
-            onSearch = onSearch,
-            onDownload = onDownload,
-            onRecommend = onRecommend,
-            onExtract = onExtract,
-            onSign = onSign
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            for (index in 0 until fakeTabSize) {
-                key(index) {
-                    TabSkeleton(index)
-                }
-            }
-        }
-        HorizontalDivider()
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
-            maxItemsInEachRow = 3,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top)
-        ) {
-            for (i in 0 until 18) {
-                key(i) {
-                    ComicSkeleton(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun HomeScreen(
     comicViewModel: ComicViewModel = koinActivityViewModel(),
     userViewModel: UserViewModel = koinActivityViewModel(),
@@ -156,7 +99,25 @@ fun HomeScreen(
     val mainNavController = LocalMainNavController.current
     val homeComicState by comicViewModel.homeComicState.collectAsState()
     val isLogin by userManager.isLoginState.collectAsState(false)
+    val userState by userManager.userState.collectAsState()
+    val currentUserId = userState.data?.id ?: 0
     val localSetting by localSettingManager.localSettingState.collectAsState()
+    val liveFavoriteTagCounts by userViewModel.collectTagCounts.collectAsState()
+    val favoriteTagStatsLoading by userViewModel.collectStatsLoading.collectAsState()
+    val recommendationFeedback by userViewModel.recommendationFeedback.collectAsState()
+    val readingPreference by userViewModel.readingPreference.collectAsState()
+    val readingPreferenceOwner by userViewModel.readingPreferenceOwner.collectAsState()
+    val favoriteTagCounts = remember(
+        liveFavoriteTagCounts,
+        favoriteTagStatsLoading,
+        readingPreference.favoriteTagCounts,
+    ) {
+        if (favoriteTagStatsLoading || liveFavoriteTagCounts.isEmpty()) {
+            readingPreference.favoriteTagCounts.ifEmpty { liveFavoriteTagCounts }
+        } else {
+            liveFavoriteTagCounts
+        }
+    }
     val context = LocalContext.current
     val imageLoader: ImageLoader = getKoin().get()
     val onSearch = { mainNavController.navigate("comicSearch") }
@@ -171,32 +132,84 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(localSetting.comicApiSource) {
-        comicViewModel.getHomeComic(forceRefresh = false)
+    val preferenceReady = isLogin && currentUserId > 0 && readingPreferenceOwner == currentUserId
+    val recommendationTags = remember(readingPreference, preferenceReady) {
+        if (preferenceReady) readingPreference.recommendationTags() else emptyList()
+    }
+    val randomRecommendations = preferenceReady && readingPreference.recommendationTagCount == 0
+    val dislikedComicIds = remember(recommendationFeedback) {
+        recommendationFeedback.filterValues { it.vote < 0 }.keys
+    }
+    val recommendationTagWeights = remember(
+        favoriteTagCounts,
+        recommendationFeedback,
+        readingPreference,
+    ) {
+        calculateReadingPreferenceWeights(
+            favoriteTagCounts = favoriteTagCounts,
+            feedback = recommendationFeedback,
+            preference = readingPreference,
+        )
+    }
+    LaunchedEffect(
+        localSetting.comicApiSource,
+        localSetting.api,
+        localSetting.preferenceRecommendEnabled,
+        currentUserId,
+        isLogin,
+        recommendationTags,
+        randomRecommendations,
+    ) {
+        comicViewModel.getHomeComic(
+            forceRefresh = false,
+            userId = if (isLogin) currentUserId else 0,
+            recommendationTags = recommendationTags,
+            recommendationTagWeights = recommendationTagWeights,
+            randomRecommendations = randomRecommendations,
+            dislikedComicIds = dislikedComicIds,
+        )
     }
 
-    LaunchedEffect(isLogin, localSetting.comicApiSource) {
-        if (isLogin) {
+    LaunchedEffect(
+        currentUserId,
+        localSetting.comicApiSource,
+        localSetting.preferenceRecommendEnabled,
+    ) {
+        if (currentUserId > 0) {
+            // Finish the single/bounded homepage recommendation batch before the
+            // full favorite-tag recount starts its own background API traffic.
+            comicViewModel.homeComicState.first { state ->
+                !state.isLoading && state.list.none { it.isLoading }
+            }
             userViewModel.preloadFavorites(
                 context, imageLoader,
-                homeReady = comicViewModel.homeComicState.map { it.list.isNotEmpty() || !it.isLoading },
+                homeReady = comicViewModel.homeComicState.map { state ->
+                    !state.isLoading && state.list.none { it.isLoading }
+                },
+                refreshCollectStats = true,
+                collectStatsMaxPages = 100,
+                enrichCollectStatsPages = false,
             )
         }
     }
 
-    if (homeComicState.list.isEmpty() && homeComicState.isLoading) {
-        HomeSkeleton(
-            onSearch = onSearch,
-            onDownload = onDownload,
-            onRecommend = onRecommend,
-            onExtract = onExtract,
-            onSign = onSign
+    val waitingForPreferences = !preferenceReady ||
+        (!randomRecommendations && recommendationTags.isEmpty() &&
+            favoriteTagStatsLoading)
+    val categories = remember(
+        homeComicState.list,
+        localSetting.homeCategoryOrder,
+        localSetting.preferenceRecommendEnabled,
+        isLogin,
+        waitingForPreferences,
+    ) {
+        organizeHomeCategories(
+            categories = homeComicState.list,
+            savedOrder = localSetting.homeCategoryOrder,
+            personalizedEnabled = localSetting.preferenceRecommendEnabled,
+            loggedIn = isLogin,
+            waitingForPreferences = waitingForPreferences,
         )
-        return
-    }
-
-    val categories = remember(homeComicState.list, localSetting.homeCategoryOrder) {
-        orderHomeCategories(homeComicState.list, localSetting.homeCategoryOrder)
     }
     var selectedCategoryId by rememberSaveable(
         localSetting.comicApiSource,
@@ -209,6 +222,19 @@ fun HomeScreen(
     val selectedTabIndex = categories.indexOfFirst { it.id == selectedCategoryId }
         .coerceAtLeast(0)
     val currentPageData = categories.getOrNull(selectedTabIndex)
+    val showingGeneralRecommendations = currentPageData?.id == "personalized_featured" &&
+        currentPageData.list.isNotEmpty() &&
+        homeComicState.list.none { it.id == "personalized_featured" && it.list.isNotEmpty() }
+    val refreshHome = {
+        comicViewModel.getHomeComic(
+            forceRefresh = true,
+            recommendationTags = recommendationTags,
+            recommendationTagWeights = recommendationTagWeights,
+            userId = if (isLogin) currentUserId else 0,
+            randomRecommendations = randomRecommendations,
+            dislikedComicIds = dislikedComicIds,
+        )
+    }
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val onTabClick: (index: Int) -> Unit = {
@@ -254,7 +280,7 @@ fun HomeScreen(
         PullToRefreshBox(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             isRefreshing = homeComicState.isLoading,
-            onRefresh = { comicViewModel.getHomeComic() }
+            onRefresh = refreshHome,
         ) {
             LazyVerticalGrid(
                 modifier = Modifier
@@ -316,10 +342,42 @@ fun HomeScreen(
                         )
                     }
                 }
+                if (showingGeneralRecommendations && comicList.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            if (currentPageData.isLoading) "正在加载个性化推荐 · 先看通用推荐"
+                            else "通用推荐 · 下拉刷新可重新获取个性化推荐",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
                 items(items = pageComics, key = { it.id }) {
                     Comic(it)
                 }
-                if (comicList.isEmpty() && !homeComicState.isLoading) {
+                if (comicList.isEmpty() && (currentPageData?.isLoading == true || homeComicState.isLoading)) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator()
+                            Text(
+                                text = when {
+                                    currentPageData?.isLoading != true -> "正在加载首页…"
+                                    randomRecommendations -> "正在加载随机推荐…"
+                                    else -> "正在根据阅读偏好加载精选推荐…"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else if (comicList.isEmpty() && !homeComicState.isLoading) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column(
                             modifier = Modifier
@@ -335,16 +393,29 @@ fun HomeScreen(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                             )
                             Text(
-                                text = if (allExcludedTags.isNotEmpty()) "当前分类的漫画均被标签排除过滤" else "暂无漫画",
+                                text = when {
+                                    currentPageData?.list?.isNotEmpty() == true && allExcludedTags.isNotEmpty() ->
+                                        "当前分类的漫画均被标签排除过滤"
+                                    homeComicState.isError -> "首页暂时加载失败"
+                                    currentPageData?.id == "personalized_featured" &&
+                                        preferenceReady && !randomRecommendations && recommendationTags.isEmpty() ->
+                                        "暂无偏好标签，可先收藏漫画或在阅读偏好中选择随机推荐"
+                                    currentPageData?.id == "personalized_featured" &&
+                                        localSetting.preferenceRecommendEnabled &&
+                                        isLogin -> "暂未获取到精选推荐，可下拉刷新重试"
+                                    else -> "暂无漫画"
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (allExcludedTags.isNotEmpty()) {
+                            if (currentPageData?.list?.isNotEmpty() == true && allExcludedTags.isNotEmpty()) {
                                 Text(
                                     text = "可在 设置 → 标签排除 中调整",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                                 )
+                            } else if (homeComicState.isError || currentPageData?.id == "personalized_featured") {
+                                FilledTonalButton(onClick = refreshHome) { Text("重试") }
                             }
                         }
                     }
@@ -489,6 +560,7 @@ private fun HomeCategoryChips(
                     CategoryChipItem(
                         title = category.title,
                         selected = selectedIndex == index,
+                        isLoading = category.isLoading,
                         scrollState = scrollState,
                         onClick = { onSelect(index) },
                     )
@@ -507,6 +579,7 @@ private fun HomeCategoryChips(
 private fun CategoryChipItem(
     title: String,
     selected: Boolean,
+    isLoading: Boolean,
     scrollState: ScrollState,
     onClick: () -> Unit
 ) {
@@ -539,14 +612,25 @@ private fun CategoryChipItem(
         color = containerColor,
         contentColor = labelColor
     ) {
-        Text(
+        Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            text = title,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            style = MaterialTheme.typography.labelLarge
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+            Text(
+                text = title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                style = MaterialTheme.typography.labelLarge
+            )
+        }
     }
 }
 

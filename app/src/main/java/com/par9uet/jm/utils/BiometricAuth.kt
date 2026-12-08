@@ -2,9 +2,11 @@ package com.par9uet.jm.utils
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.annotation.RequiresApi
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -106,6 +108,7 @@ fun verifyBackupBiometricBinding(context: Context, binding: String?): Boolean {
     // 兼容此前已经成功使用 Android Keystore HMAC 创建的备份。
     val separator = binding.lastIndexOf('.')
     if (separator <= 0 || separator == binding.lastIndex) return false
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
     return runCatching {
         val payload = binding.substring(0, separator)
         val expected = signBackupBinding(payload)
@@ -117,12 +120,14 @@ fun verifyBackupBiometricBinding(context: Context, binding: String?): Boolean {
     }.getOrDefault(false)
 }
 
+@RequiresApi(23)
 private fun signBackupBinding(payload: String): ByteArray {
     val mac = Mac.getInstance("HmacSHA256")
     mac.init(getOrCreateBackupBindingKey())
     return mac.doFinal(payload.toByteArray(Charsets.UTF_8))
 }
 
+@RequiresApi(23)
 private fun getOrCreateBackupBindingKey(): SecretKey {
     val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     (keyStore.getKey(BACKUP_BIOMETRIC_KEY_ALIAS, null) as? SecretKey)?.let { return it }

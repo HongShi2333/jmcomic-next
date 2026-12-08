@@ -1,12 +1,13 @@
 package com.par9uet.jm.retrofit
 
 import com.par9uet.jm.utils.md5
+import io.github.jukomu.jmcomic.core.constant.JmConstants
 
 // 内置 API 模式常量（来自 JMComic-Api-Java 库）
-const val BUILTIN_TOKEN_SECRET = "18comicAPP"
+const val BUILTIN_TOKEN_SECRET = JmConstants.APP_TOKEN_SECRET
 const val BUILTIN_APP_VERSION = "2.0.20"
 // 数据解密密钥（两种模式共用）
-const val APP_DATA_SECRET = "185Hcomic3PAPP7R"
+const val APP_DATA_SECRET = JmConstants.APP_DATA_SECRET
 
 /**
  * 管理 API 请求的上下文信息。

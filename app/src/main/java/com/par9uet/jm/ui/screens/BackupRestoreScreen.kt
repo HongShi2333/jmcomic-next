@@ -41,6 +41,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,19 +60,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.par9uet.jm.data.models.APP_LOCK_TYPE_PASSWORD
-import com.par9uet.jm.data.models.APP_LOCK_TYPE_PATTERN
 import com.par9uet.jm.data.models.Comic
 import com.par9uet.jm.data.models.ComicChapter
+import com.par9uet.jm.data.models.ReadingPreferenceProfile
 import com.par9uet.jm.network.ComicCoverUrlResolver
 import com.par9uet.jm.cache.ensureDownloadTreeHiddenFromGallery
 import com.par9uet.jm.cache.setDownloadTreeUri
 import com.par9uet.jm.database.dao.DownloadComicDao
-import com.par9uet.jm.store.BACKUP_PROTECTION_BOTH
-import com.par9uet.jm.store.BACKUP_PROTECTION_PASSWORD
-import com.par9uet.jm.store.BACKUP_PROTECTION_PATTERN
 import com.par9uet.jm.store.BackupContentOptions
 import com.par9uet.jm.store.BackupFile
 import com.par9uet.jm.store.BackupManager
@@ -79,18 +77,18 @@ import com.par9uet.jm.store.ComicCacheBackup
 import com.par9uet.jm.store.ComicGroupBackup
 import com.par9uet.jm.store.DownloadManager
 import com.par9uet.jm.store.LocalSettingManager
+import com.par9uet.jm.store.MIN_BACKUP_PASSWORD_LENGTH
 import com.par9uet.jm.store.RemoteSettingManager
+import com.par9uet.jm.store.UserManager
 import com.par9uet.jm.storage.AiChatStorage
 import com.par9uet.jm.storage.PersonaStorage
+import com.par9uet.jm.storage.ReadingPreferenceStorage
 import com.par9uet.jm.store.ToastManager
 import com.par9uet.jm.ui.components.CommonScaffold
 import com.par9uet.jm.ui.components.FallbackAsyncImage
-import com.par9uet.jm.ui.components.SelectDialog
-import com.par9uet.jm.ui.components.SelectOption
 import com.par9uet.jm.ui.components.adaptiveDialogMaxHeight
 import com.par9uet.jm.utils.authenticateWithBiometrics
 import com.par9uet.jm.utils.canUseBiometricAuth
-import com.par9uet.jm.utils.createBackupBiometricBinding
 import com.par9uet.jm.utils.findFragmentActivity
 import com.par9uet.jm.utils.verifyBackupBiometricBinding
 import kotlinx.coroutines.Dispatchers
@@ -102,18 +100,12 @@ import java.util.Date
 import java.util.Locale
 
 private enum class BackupStep {
-    None, SelectContent, SelectProtection, SetPassword, SetPattern, OfferBiometric
+    None, SelectContent, SetPassword
 }
 
 private enum class RestoreStep {
-    None, OfferBiometric, VerifyPassword, VerifyPattern, SelectContent, SelectComicCache
+    None, Decrypt, OfferBiometric, VerifyPassword, VerifyPattern, SelectContent, SelectComicCache
 }
-
-private val protectionOptionList = listOf(
-    SelectOption("仅密码", BACKUP_PROTECTION_PASSWORD),
-    SelectOption("仅图案", BACKUP_PROTECTION_PATTERN),
-    SelectOption("密码 + 图案", BACKUP_PROTECTION_BOTH),
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -125,6 +117,8 @@ fun BackupRestoreScreen(
     downloadManager: DownloadManager = getKoin().get(),
     remoteSettingManager: RemoteSettingManager = getKoin().get(),
     toastManager: ToastManager = getKoin().get(),
+    userManager: UserManager = getKoin().get(),
+    readingPreferenceStorage: ReadingPreferenceStorage = getKoin().get(),
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findFragmentActivity() }
@@ -137,28 +131,25 @@ fun BackupRestoreScreen(
     // 备份流程状态
     var backupStep by remember { mutableStateOf(BackupStep.None) }
     var contentOptions by remember { mutableStateOf(BackupContentOptions()) }
-    var pendingProtectionType by remember { mutableStateOf(BACKUP_PROTECTION_PASSWORD) }
     var pendingPassword by remember { mutableStateOf<String?>(null) }
-    var pendingPattern by remember { mutableStateOf<String?>(null) }
     var pendingCreateDocument by remember { mutableStateOf(false) }
-    var pendingBiometricBinding by remember { mutableStateOf<String?>(null) }
     // 缓存备份在内存中暂存，等待写入文件时一起打包
     var pendingComicCacheBackup by remember { mutableStateOf<ComicCacheBackup?>(null) }
+    var pendingReadingPreference by remember { mutableStateOf<ReadingPreferenceProfile?>(null) }
 
     // 恢复流程状态
     var restoreBackup by remember { mutableStateOf<BackupFile?>(null) }
     var restoreStep by remember { mutableStateOf(RestoreStep.None) }
+    var encryptedBackupJson by remember { mutableStateOf<String?>(null) }
     // 恢复时用户选择的内容选项
     var restoreContentOptions by remember { mutableStateOf(BackupContentOptions()) }
 
     fun resetBackupState() {
         backupStep = BackupStep.None
         contentOptions = BackupContentOptions()
-        pendingProtectionType = BACKUP_PROTECTION_PASSWORD
         pendingPassword = null
-        pendingPattern = null
-        pendingBiometricBinding = null
         pendingComicCacheBackup = null
+        pendingReadingPreference = null
     }
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
@@ -170,10 +161,9 @@ fun BackupRestoreScreen(
             return@rememberLauncherForActivityResult
         }
         val pwd = pendingPassword
-        val pat = pendingPattern
-        val prot = pendingProtectionType
         val opts = contentOptions
         val cacheBackup = pendingComicCacheBackup
+        val preferenceBackup = pendingReadingPreference
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -182,11 +172,9 @@ fun BackupRestoreScreen(
                         aiChats = if (opts.includeAiChats) aiChatStorage.get() else null,
                         personas = if (opts.includePersonas) personaStorage.get() else null,
                         comicCache = if (opts.includeComicCache) cacheBackup else null,
+                        readingPreference = if (opts.includeReadingPreference) preferenceBackup else null,
                         options = opts,
-                        protectionType = prot,
-                        password = pwd,
-                        pattern = pat,
-                        biometricBinding = pendingBiometricBinding,
+                        password = checkNotNull(pwd),
                     )
                     if (!backupManager.writeToUri(context, uri, json)) {
                         error("写入备份文件失败")
@@ -217,9 +205,20 @@ fun BackupRestoreScreen(
                 withContext(Dispatchers.IO) {
                     val json = backupManager.readFromUri(context, uri)
                         ?: error("无法读取备份文件")
-                    backupManager.parseBackup(json).getOrThrow()
+                    if (backupManager.requiresDecryption(json)) {
+                        json to null
+                    } else {
+                        null to backupManager.parseBackup(json).getOrThrow()
+                    }
                 }
-            }.onSuccess { backup ->
+            }.onSuccess { (encrypted, backup) ->
+                if (encrypted != null) {
+                    restoreBackup = null
+                    encryptedBackupJson = encrypted
+                    restoreStep = RestoreStep.Decrypt
+                    return@onSuccess
+                }
+                checkNotNull(backup)
                 restoreBackup = backup
                 restoreStep = when {
                     biometricAvailable && activity != null && verifyBackupBiometricBinding(context, backup.meta.biometricBinding) ->
@@ -247,15 +246,6 @@ fun BackupRestoreScreen(
         restoreStep = RestoreStep.SelectContent
     }
 
-    fun proceedAfterBaseProtection() {
-        backupStep = if (biometricAvailable && activity != null) {
-            BackupStep.OfferBiometric
-        } else {
-            pendingCreateDocument = true
-            BackupStep.None
-        }
-    }
-
     fun useRestoreFallback() {
         val backup = restoreBackup ?: return
         restoreStep = when {
@@ -266,6 +256,10 @@ fun BackupRestoreScreen(
     }
 
     fun applyRestore(backup: BackupFile, options: BackupContentOptions) {
+        if (options.includeReadingPreference && (userManager.userState.value.data?.id ?: 0) <= 0) {
+            toastManager.showAsync("恢复阅读偏好需要先登录")
+            return
+        }
         runCatching {
             val applied = mutableListOf<String>()
             if (options.includeLocalSetting || options.includeDownloadPath) {
@@ -296,6 +290,14 @@ fun BackupRestoreScreen(
                 if (personas.isNotEmpty()) {
                     personaStorage.set(personas)
                     applied += "人格面具"
+                }
+            }
+            if (options.includeReadingPreference) {
+                val profile = backupManager.extractReadingPreference(backup)
+                val userId = userManager.userState.value.data?.id ?: 0
+                if (profile != null && userId > 0) {
+                    readingPreferenceStorage.set(userId, profile)
+                    applied += "阅读偏好"
                 }
             }
             // 缓存目录在 applyComicCacheRestore 中单独处理，这里不处理
@@ -344,6 +346,7 @@ fun BackupRestoreScreen(
     }
 
     fun cancelRestore() {
+        encryptedBackupJson = null
         restoreBackup = null
         restoreStep = RestoreStep.None
         toastManager.showAsync("已取消恢复")
@@ -367,7 +370,7 @@ fun BackupRestoreScreen(
                 ActionCard(
                     icon = Icons.Rounded.CloudUpload,
                     title = "备份数据",
-                    description = "选择备份内容并强制设置密码或图形；可额外启用本机指纹/面容快捷验证",
+                    description = "选择备份内容，并使用至少 12 个字符的密码加密文件",
                     onClick = {
                         resetBackupState()
                         backupStep = BackupStep.SelectContent
@@ -393,10 +396,18 @@ fun BackupRestoreScreen(
             BackupContentPickerDialog(
                 options = contentOptions,
                 onChange = { contentOptions = it },
-                onConfirm = {
+                onConfirm = confirmBackupContent@{
                     if (contentOptions.isEmpty) {
                         toastManager.showAsync("请至少选择一项备份内容")
                     } else {
+                        if (contentOptions.includeReadingPreference) {
+                            val userId = userManager.userState.value.data?.id ?: 0
+                            if (userId <= 0) {
+                                toastManager.showAsync("备份阅读偏好需要先登录")
+                                return@confirmBackupContent
+                            }
+                            pendingReadingPreference = readingPreferenceStorage.get(userId)
+                        }
                         // 如果选中了缓存目录，先异步读取 DAO 数据
                         if (contentOptions.includeComicCache) {
                             scope.launch {
@@ -416,10 +427,10 @@ fun BackupRestoreScreen(
                                     toastManager.showAsync("读取缓存列表失败：${it.message ?: "未知错误"}")
                                     contentOptions = contentOptions.copy(includeComicCache = false)
                                 }
-                                backupStep = BackupStep.SelectProtection
+                                backupStep = BackupStep.SetPassword
                             }
                         } else {
-                            backupStep = BackupStep.SelectProtection
+                            backupStep = BackupStep.SetPassword
                         }
                     }
                 },
@@ -428,89 +439,30 @@ fun BackupRestoreScreen(
         }
 
         // 步骤 2：选择保护方式
-        if (backupStep == BackupStep.SelectProtection) {
-            SelectDialog(
-                title = "选择保护方式",
-                value = null,
-                selectOptionList = protectionOptionList,
-                onSelect = { type ->
-                    pendingProtectionType = type
-                    when (type) {
-                        BACKUP_PROTECTION_PASSWORD -> {
-                            backupStep = BackupStep.SetPassword
-                        }
-                        BACKUP_PROTECTION_PATTERN -> {
-                            backupStep = BackupStep.SetPattern
-                        }
-                        BACKUP_PROTECTION_BOTH -> {
-                            backupStep = BackupStep.SetPassword
-                        }
-                    }
-                },
-                onDismissRequest = { resetBackupState() }
-            )
-        }
-
-        // 步骤 3a：设置密码
         if (backupStep == BackupStep.SetPassword) {
-            SetAppLockPasswordDialog(
-                lockType = APP_LOCK_TYPE_PASSWORD,
-                passwordLength = 4,
-                onConfirm = { pwd ->
-                    pendingPassword = pwd
-                    if (pendingProtectionType == BACKUP_PROTECTION_BOTH) {
-                        backupStep = BackupStep.SetPattern
-                    } else {
-                        proceedAfterBaseProtection()
-                    }
-                },
-                onDismiss = { resetBackupState() }
-            )
+            BackupPasswordDialog(creating = true, onDismiss = ::resetBackupState) { password ->
+                pendingPassword = password
+                pendingCreateDocument = true
+                backupStep = BackupStep.None
+                null
+            }
         }
 
-        // 步骤 3b：设置图案
-        if (backupStep == BackupStep.SetPattern) {
-            SetAppLockPasswordDialog(
-                lockType = APP_LOCK_TYPE_PATTERN,
-                onConfirm = { pattern ->
-                    pendingPattern = pattern
-                    proceedAfterBaseProtection()
-                },
-                onDismiss = { resetBackupState() }
-            )
+        if (restoreStep == RestoreStep.Decrypt) {
+            BackupPasswordDialog(creating = false, onDismiss = ::cancelRestore) { password ->
+                val encrypted = checkNotNull(encryptedBackupJson)
+                val result = withContext(Dispatchers.Default) { backupManager.parseBackup(encrypted, password) }
+                val backup = result.getOrNull()
+                if (backup == null) {
+                    "密码错误或备份文件已损坏"
+                } else {
+                    encryptedBackupJson = null
+                    restoreBackup = backup
+                    restoreStep = RestoreStep.SelectContent
+                    null
+                }
+            }
         }
-
-        if (backupStep == BackupStep.OfferBiometric) {
-            AlertDialog(
-                icon = { Icon(Icons.Rounded.Fingerprint, contentDescription = null) },
-                title = { Text("启用指纹或面容快捷验证？") },
-                text = { Text("密码或图形仍会强制保留，用于没有生物识别的手机或跨设备恢复。生物识别仅在当前设备安装中可用。") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        authenticateWithBiometrics(
-                            activity = activity!!,
-                            title = "确认启用生物识别",
-                            subtitle = "以后可用指纹或面容快捷验证此备份",
-                            onSuccess = {
-                                pendingBiometricBinding = createBackupBiometricBinding(context)
-                                pendingCreateDocument = true
-                                backupStep = BackupStep.None
-                            },
-                            onError = toastManager::showAsync,
-                        )
-                    }) { Text("启用") }
-                },
-                dismissButton = {
-                    TextButton(onClick = {
-                        pendingCreateDocument = true
-                        backupStep = BackupStep.None
-                    }) { Text("跳过") }
-                },
-                onDismissRequest = { resetBackupState() },
-            )
-        }
-
-        // ============== 恢复流程 ==============
 
         if (restoreStep == RestoreStep.OfferBiometric) {
             AlertDialog(
@@ -578,7 +530,13 @@ fun BackupRestoreScreen(
             if (backup != null) {
                 RestoreContentPickerDialog(
                     backup = backup,
-                    onConfirm = { options ->
+                    onConfirm = restoreConfirm@{ options ->
+                        if (options.includeReadingPreference &&
+                            (userManager.userState.value.data?.id ?: 0) <= 0
+                        ) {
+                            toastManager.showAsync("恢复阅读偏好需要先登录")
+                            return@restoreConfirm
+                        }
                         restoreContentOptions = options
                         // 如果包含缓存目录，先进入漫画选择步骤
                         if (options.includeComicCache && backup.meta.includeComicCache) {
@@ -603,7 +561,10 @@ fun BackupRestoreScreen(
                     onConfirm = { selected ->
                         // 先应用其他选项（localSetting/aiChats/personas），再恢复缓存
                         val opts = restoreContentOptions
-                        if (opts.includeLocalSetting || opts.includeDownloadPath || opts.includeAiChats || opts.includePersonas) {
+                        if (
+                            opts.includeLocalSetting || opts.includeDownloadPath || opts.includeAiChats ||
+                            opts.includePersonas || opts.includeReadingPreference
+                        ) {
                             applyRestore(backup, opts.copy(includeComicCache = false))
                         } else {
                             restoreBackup = null
@@ -687,6 +648,13 @@ private fun BackupContentPickerDialog(
                     checked = options.includeComicCache,
                     onCheckedChange = { onChange(options.copy(includeComicCache = it)) }
                 )
+                ContentToggleRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "阅读偏好",
+                    subtitle = "当前登录账号的标签顺序与排除项",
+                    checked = options.includeReadingPreference,
+                    onCheckedChange = { onChange(options.copy(includeReadingPreference = it)) }
+                )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -713,6 +681,7 @@ private fun RestoreContentPickerDialog(
     var aiChatsOn by remember { mutableStateOf(backup.meta.includeAiChats) }
     var personasOn by remember { mutableStateOf(backup.meta.includePersonas) }
     var comicCacheOn by remember { mutableStateOf(backup.meta.includeComicCache) }
+    var readingPreferenceOn by remember { mutableStateOf(backup.meta.includeReadingPreference) }
 
     BasicAlertDialog(onDismissRequest = onDismiss) {
         Card(
@@ -781,6 +750,15 @@ private fun RestoreContentPickerDialog(
                         onCheckedChange = { comicCacheOn = it }
                     )
                 }
+                if (backup.meta.includeReadingPreference) {
+                    ContentToggleRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "阅读偏好",
+                        subtitle = "恢复到当前登录账号",
+                        checked = readingPreferenceOn,
+                        onCheckedChange = { readingPreferenceOn = it }
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -796,6 +774,7 @@ private fun RestoreContentPickerDialog(
                                 includeAiChats = aiChatsOn,
                                 includePersonas = personasOn,
                                 includeComicCache = comicCacheOn,
+                                includeReadingPreference = readingPreferenceOn,
                             )
                         )
                     }) { Text("下一步", fontWeight = FontWeight.Bold) }
@@ -897,9 +876,10 @@ private fun InfoCard() {
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "备份时可选择：本地设置、AI 聊天记录、人格面具、缓存目录。\n" +
+                    text = "备份时可选择：本地设置、阅读偏好、AI 聊天记录、人格面具、缓存目录。\n" +
+                        "阅读偏好保存当前登录账号的标签顺序与排除项，恢复时写入当前登录账号。\n" +
                         "缓存目录只备份漫画编号与章节信息，不备份图片文件；恢复时可选择具体要重新缓存的漫画。\n" +
-                        "每份新备份必须设置密码或图形作为跨设备恢复保底；指纹/面容仅是当前设备的可选快捷验证。备份不会保存应用锁凭据，恢复也不会覆盖应用锁状态。",
+                        "新备份使用密码加密，可在其他设备上用同一密码恢复。旧格式仍可导入，旧文件的内容是明文。备份不包含应用锁凭据。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
@@ -965,6 +945,73 @@ private fun ActionCard(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BackupPasswordDialog(
+    creating: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: suspend (String) -> String?,
+) {
+    val scope = rememberCoroutineScope()
+    var password by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val valid = if (creating) {
+        password.length >= MIN_BACKUP_PASSWORD_LENGTH && password.isNotBlank() && password == confirmation
+    } else {
+        password.isNotEmpty()
+    }
+    AlertDialog(
+        onDismissRequest = { if (!submitting) onDismiss() },
+        title = { Text(if (creating) "设置备份密码" else "解密备份") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (creating) Text("请输入至少 $MIN_BACKUP_PASSWORD_LENGTH 个字符。恢复时需要完整密码。")
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        error = null
+                    },
+                    label = { Text("备份密码") },
+                    enabled = !submitting,
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+                if (creating) {
+                    OutlinedTextField(
+                        value = confirmation,
+                        onValueChange = { confirmation = it },
+                        label = { Text("确认备份密码") },
+                        enabled = !submitting,
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid && !submitting,
+                onClick = {
+                    val submitted = password
+                    submitting = true
+                    scope.launch {
+                        try {
+                            error = onSubmit(submitted)
+                        } finally {
+                            submitting = false
+                        }
+                    }
+                },
+            ) { Text(if (creating) "确认" else "解密") }
+        },
+        dismissButton = { TextButton(onDismiss, enabled = !submitting) { Text("取消") } },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

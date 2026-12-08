@@ -1,29 +1,32 @@
 package com.par9uet.jm.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -33,15 +36,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.paging.LoadState
-import androidx.paging.compose.collectAsLazyPagingItems
+import com.par9uet.jm.store.UserManager
 import com.par9uet.jm.ui.components.Comic
-import com.par9uet.jm.ui.components.ComicPaginationBar
-import com.par9uet.jm.ui.components.ComicPagePreloadEffect
 import com.par9uet.jm.ui.components.ComicSkeleton
 import com.par9uet.jm.ui.components.CommonScaffold
-import com.par9uet.jm.ui.components.PullRefreshAndLoadMoreGrid
-import com.par9uet.jm.ui.components.rememberComicPageGridState
 import com.par9uet.jm.ui.components.adaptiveComicGridCells
 import com.par9uet.jm.store.LocalSettingManager
 import org.koin.compose.getKoin
@@ -75,85 +73,72 @@ private fun UserHistoryComicSkeleton() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UserHistoryComicScreen(
     userViewModel: UserViewModel = koinActivityViewModel(),
     localSettingManager: LocalSettingManager = getKoin().get(),
+    userManager: UserManager = getKoin().get(),
 ) {
-    val historyComicLazyPagingItems = userViewModel.historyComicPager.collectAsLazyPagingItems()
-    val pageState by userViewModel.historyPagination.state.collectAsState()
+    val history by userViewModel.historyList.state.collectAsState()
     val historyEditState by userViewModel.historyEditState.collectAsState()
     val localSetting by localSettingManager.localSettingState.collectAsState()
-    val comicGridState = rememberComicPageGridState(pageState.page, localSetting.blockedTagList)
+    val userState by userManager.userState.collectAsState()
+    val userId = userState.data?.id ?: 0
+    val comicGridState = key(userId, localSetting.comicApiSource, localSetting.blockedTagList) {
+        rememberLazyGridState()
+    }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
-    ComicPagePreloadEffect(
-        controller = userViewModel.historyPagination,
-        ready = historyComicLazyPagingItems.itemCount > 0 &&
-            historyComicLazyPagingItems.loadState.refresh is LoadState.NotLoading,
-    )
-
-    val selectedComics: List<com.par9uet.jm.data.models.Comic> = remember(historyComicLazyPagingItems.itemSnapshotList, historyEditState.selectedComicIds) {
-        historyComicLazyPagingItems.itemSnapshotList.filterNotNull().filter { it.id in historyEditState.selectedComicIds }
+    LaunchedEffect(userId, localSetting.comicApiSource, localSetting.blockedTagList) {
+        userViewModel.openHistoryComics(userId, localSetting.comicApiSource, localSetting.blockedTagList)
+    }
+    val selectedComics = remember(history.comics, historyEditState.selectedComicIds) {
+        history.comics.filter { it.id in historyEditState.selectedComicIds }
     }
 
     CommonScaffold(
         title = "历史浏览"
     ) {
-        PullToRefreshBox(
-            isRefreshing = historyComicLazyPagingItems.loadState.refresh is LoadState.Loading,
-            state = rememberPullToRefreshState(),
-            onRefresh = userViewModel::refreshHistoryComics,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (historyEditState.editing) {
-                    HistoryEditBar(
-                        selectedCount = historyEditState.selectedComicIds.size,
-                        onClose = userViewModel::clearHistorySelection,
-                        onDownload = { userViewModel.cacheHistoryComics(selectedComics) },
-                        onDelete = { showDeleteConfirmDialog = true }
-                    )
-                }
-                if (historyComicLazyPagingItems.loadState.refresh is LoadState.Loading && historyComicLazyPagingItems.itemCount == 0) {
-                    androidx.compose.foundation.layout.Box(modifier = Modifier.weight(1f)) {
-                        UserHistoryComicSkeleton()
-                    }
-                    if (pageState.enabled) {
-                        ComicPaginationBar(
-                            state = pageState,
-                            onPageChange = userViewModel.historyPagination::selectPage,
-                        )
-                    }
-                } else {
-                    PullRefreshAndLoadMoreGrid(
-                        gridState = comicGridState,
-                        modifier = Modifier.weight(1f),
-                        lazyPagingItems = historyComicLazyPagingItems,
-                        key = { it.id },
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (historyEditState.editing) {
+                HistoryEditBar(
+                    selectedCount = historyEditState.selectedComicIds.size,
+                    onClose = userViewModel::clearHistorySelection,
+                    onDownload = { userViewModel.cacheHistoryComics(selectedComics) },
+                    onDelete = { showDeleteConfirmDialog = true }
+                )
+            }
+            history.error?.let { error ->
+                Text(
+                    text = error,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    history.comics.isEmpty() && history.isLoading -> UserHistoryComicSkeleton()
+                    history.comics.isEmpty() && history.error == null ->
+                        Text("没有可显示的观看记录", Modifier.align(Alignment.Center))
+                    else -> LazyVerticalGrid(
                         columns = adaptiveComicGridCells(localSetting.historyGridColumns),
-                        enablePullRefresh = false,
-                        pageState = pageState,
-                        onPageChange = { page ->
-                            userViewModel.clearHistorySelection()
-                            userViewModel.historyPagination.selectPage(page)
-                        },
-                    ) { comic ->
-                        Comic(
-                            comic = comic,
-                            editing = historyEditState.editing,
-                            selected = comic.id in historyEditState.selectedComicIds,
-                            onLongClick = {
-                                if (historyEditState.editing) {
-                                    userViewModel.toggleHistorySelected(comic.id)
-                                } else {
-                                    userViewModel.enterHistoryEdit(comic.id)
-                                }
-                            },
-                            onToggleSelected = {
-                                userViewModel.toggleHistorySelected(comic.id)
-                            }
-                        )
+                        state = comicGridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(history.comics, key = { it.id }) { comic ->
+                            Comic(
+                                comic = comic,
+                                editing = historyEditState.editing,
+                                selected = comic.id in historyEditState.selectedComicIds,
+                                onLongClick = {
+                                    if (historyEditState.editing) userViewModel.toggleHistorySelected(comic.id)
+                                    else userViewModel.enterHistoryEdit(comic.id)
+                                },
+                                onToggleSelected = { userViewModel.toggleHistorySelected(comic.id) },
+                            )
+                        }
                     }
                 }
             }

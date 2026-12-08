@@ -13,10 +13,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -33,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.par9uet.jm.data.models.Comic
 import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.store.ToastManager
+import com.par9uet.jm.store.UserManager
 import com.par9uet.jm.ui.screens.LocalMainNavController
 import com.par9uet.jm.ui.viewModel.ComicDetailViewModel
 import com.par9uet.jm.ui.theme.LocalAppMotion
@@ -50,11 +59,15 @@ fun Comic(
     onToggleSelected: (() -> Unit)? = null,
     comicDetailViewModel: ComicDetailViewModel = koinActivityViewModel(),
     localSettingManager: LocalSettingManager = getKoin().get(),
+    onTrackingToggle: (() -> Unit)? = null,
 ) {
     val mainNavController = LocalMainNavController.current
     val clipboardManager = LocalClipboardManager.current
     val toastManager: ToastManager = getKoin().get()
+    val userManager: UserManager = getKoin().get()
     val localSetting by localSettingManager.localSettingState.collectAsState()
+    val favoriteComicStatus by userManager.favoriteComicStatus.collectAsState()
+    val isFavorited = favoriteComicStatus[comic.id] ?: comic.isCollect
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val motion = LocalAppMotion.current
@@ -106,6 +119,54 @@ fun Comic(
                             .align(Alignment.TopEnd)
                             .padding(2.dp)
                     )
+                }
+                if (isFavorited) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .size(28.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tonalElevation = 2.dp,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Bookmark,
+                            contentDescription = "已收藏",
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(16.dp),
+                        )
+                    }
+                }
+                if (onTrackingToggle != null) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(6.dp)
+                            .combinedClickable(
+                                onClick = onTrackingToggle,
+                                onLongClick = onTrackingToggle,
+                            ),
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tonalElevation = 2.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Notifications,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text("取消追踪", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             }
             Text(

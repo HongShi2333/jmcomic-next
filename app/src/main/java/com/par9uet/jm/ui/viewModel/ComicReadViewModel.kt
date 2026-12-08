@@ -29,6 +29,7 @@ import com.par9uet.jm.retrofit.model.NetWorkResult
 import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.store.ReadHistoryManager
 import com.par9uet.jm.store.ToastManager
+import com.par9uet.jm.store.UserManager
 import com.par9uet.jm.ui.models.CommonUIState
 import com.par9uet.jm.utils.log
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,7 @@ class ComicReadViewModel(
     private val downloadComicDao: DownloadComicDao,
     private val toastManager: ToastManager,
     private val readHistoryManager: ReadHistoryManager,
+    private val userManager: UserManager,
 ) : ViewModel() {
     var isShowToolBar = mutableStateOf(false)
     var currentIndexState = mutableIntStateOf(0)
@@ -143,6 +145,7 @@ class ComicReadViewModel(
 
                 is NetWorkResult.Success<CollectComicResponse> -> {
                     toastManager.showAsync(if (targetCollect) "收藏成功" else "取消收藏成功")
+                    userManager.setFavoriteComicStatus(comicId, targetCollect)
                     _comicDetailState.update {
                         it.copy(
                             data = it.data?.copy(isCollect = targetCollect)

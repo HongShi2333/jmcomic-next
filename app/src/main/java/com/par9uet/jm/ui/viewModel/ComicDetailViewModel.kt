@@ -19,10 +19,12 @@ import com.par9uet.jm.retrofit.model.NetWorkResult
 import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.store.RemoteSettingManager
 import com.par9uet.jm.store.ToastManager
+import com.par9uet.jm.store.UserManager
 import com.par9uet.jm.ui.models.CommonUIState
 import com.par9uet.jm.ui.pagingSource.ComicCommentPagingSource
 import com.par9uet.jm.utils.log
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -37,6 +39,7 @@ class ComicDetailViewModel(
     private val userRepository: UserRepository,
     private val localSettingManager: LocalSettingManager,
     private val comicTagFilter: ComicTagFilter,
+    private val userManager: UserManager,
 ) : ViewModel() {
     private val _comicDetailState = MutableStateFlow<CommonUIState<Comic>>(
         CommonUIState(
@@ -71,10 +74,14 @@ class ComicDetailViewModel(
                             source = tagCacheSource(),
                         )
                     }
+                    val comic = data.data.toComic()
                     _comicDetailState.update {
                         it.copy(
-                            data = data.data.toComic()
+                            data = comic
                         )
+                    }
+                    if (comic.supportsTracking && (userManager.userState.value.data?.id ?: 0) > 0) {
+                        refreshComicTrackingStatus(id)
                     }
                 }
             }
@@ -82,6 +89,53 @@ class ComicDetailViewModel(
                 it.copy(
                     isLoading = false
                 )
+            }
+        }
+    }
+
+    private val _trackingActionLoading = MutableStateFlow(false)
+    val trackingActionLoading = _trackingActionLoading.asStateFlow()
+    private var trackingStatusJob: Job? = null
+
+    fun refreshComicTrackingStatus(comicId: Int) {
+        if (trackingStatusJob?.isActive == true || _trackingActionLoading.value) return
+        trackingStatusJob = viewModelScope.launch {
+            when (val result = userRepository.getComicTrackingStatus(comicId)) {
+                is NetWorkResult.Success -> {
+                    _comicDetailState.update { state ->
+                        state.copy(
+                            data = state.data?.let { comic ->
+                                if (comic.id == comicId) comic.copy(isTracking = result.data) else comic
+                            }
+                        )
+                    }
+                }
+                is NetWorkResult.Error -> log("ComicDetailViewModel: 查询连载追踪状态失败：${result.message}")
+            }
+        }
+    }
+
+    fun toggleComicTracking(comicId: Int) {
+        if (_trackingActionLoading.value) return
+        trackingStatusJob?.cancel()
+        _trackingActionLoading.value = true
+        viewModelScope.launch {
+            try {
+                when (val result = userRepository.toggleComicTracking(comicId)) {
+                    is NetWorkResult.Success -> {
+                        _comicDetailState.update { state ->
+                            state.copy(
+                                data = state.data?.let { comic ->
+                                    if (comic.id == comicId) comic.copy(isTracking = result.data) else comic
+                                }
+                            )
+                        }
+                        toastManager.showAsync(if (result.data) "已加入连载追踪" else "已取消连载追踪")
+                    }
+                    is NetWorkResult.Error -> toastManager.showAsync(result.message)
+                }
+            } finally {
+                _trackingActionLoading.value = false
             }
         }
     }
@@ -160,6 +214,7 @@ class ComicDetailViewModel(
 
                 is NetWorkResult.Success<CollectComicResponse> -> {
                     toastManager.showAsync("收藏成功")
+                    userManager.setFavoriteComicStatus(id, true)
                     _comicDetailState.update { state ->
                         val currentData = state.data
                         if (currentData != null) {
@@ -199,6 +254,7 @@ class ComicDetailViewModel(
 
                 is NetWorkResult.Success<CollectComicResponse> -> {
                     toastManager.showAsync("取消收藏成功")
+                    userManager.setFavoriteComicStatus(id, false)
                     _comicDetailState.update { state ->
                         val currentData = state.data
                         if (currentData != null) {
@@ -256,6 +312,7 @@ class ComicDetailViewModel(
                     _collectComicState.update { it.copy(isError = true, errorMsg = data.message) }
                 }
                 is NetWorkResult.Success<CollectComicResponse> -> {
+                    userManager.setFavoriteComicStatus(comicId, true)
                     // 如果选择了非默认夹，再移动到目标夹
                     if (folderId != "0") {
                         when (val moveResult = comicRepository.moveComicToFolder(comicId, folderId)) {

@@ -45,15 +45,23 @@ data class ComicPageState(
     val enabled: Boolean = false,
     val hasNext: Boolean = false,
     val isLoading: Boolean = true,
+    val pageSize: Int = COMIC_DISPLAY_PAGE_SIZE,
 ) {
     val pageCount: Int?
-        get() = totalCount?.let { ((it.toLong() + COMIC_DISPLAY_PAGE_SIZE - 1) / COMIC_DISPLAY_PAGE_SIZE).toInt().coerceAtLeast(1) }
+        get() = totalCount?.let {
+            ((it.toLong() + pageSize - 1) / pageSize).toInt().coerceAtLeast(1)
+        }
 }
 
 /** Remote counts describe the unfiltered result, never Paging's requested loadSize. */
 abstract class ComicRemotePagingSource : PagingSource<Int, Comic>() {
     abstract val hasLocalFilters: Boolean
     open val remotePageSize: Int = COMIC_REMOTE_PAGE_SIZE
+    open val displayPageSize: Int = COMIC_DISPLAY_PAGE_SIZE
+    open val firstPageProbeSize: Int = COMIC_PAGINATION_THRESHOLD
+    open val paginationThreshold: Int = COMIC_PAGINATION_THRESHOLD
+    open val scanRemotePagesForLocalFilters: Boolean get() = hasLocalFilters
+    open val maxRemotePagesPerDisplayPage: Int? = null
     // A metadata filter can issue many album-detail requests for one remote page.
     // Such sources may reuse cached pages, but must not start that work speculatively.
     open val supportsNetworkPreload: Boolean = true
@@ -68,8 +76,10 @@ abstract class ComicRemotePagingSource : PagingSource<Int, Comic>() {
     ): LoadResult.Page<Int, Comic> {
         val offset = (page.toLong() - 1) * remotePageSize
         remoteTotalCount = total?.takeIf { it >= 0 && it.toLong() >= offset + remoteCount }
-        val hasMore = remoteCount >= remotePageSize &&
-            (remoteTotalCount == null || offset + remoteCount < remoteTotalCount!!)
+        // Trust the server's total when it is available. Some endpoints return a
+        // partial page (for example, fewer than 20 rows) while more pages remain.
+        val hasMore = remoteTotalCount?.let { offset + remoteCount < it }
+            ?: (remoteCount >= remotePageSize)
         return LoadResult.Page(
             data = data,
             prevKey = if (page == 1) null else page - 1,
@@ -154,26 +164,33 @@ internal class ComicPageSession(
     }
 
     private suspend fun loadPage(requestedPage: Int, budget: RequestBudget?): ComicDisplayPage? {
+        val scanRemotePages = source.scanRemotePagesForLocalFilters
         var page = requestedPage.coerceAtLeast(1)
-        if (!source.hasLocalFilters) {
+        if (!scanRemotePages) {
             knownTotal?.let { total ->
-                page = page.coerceAtMost(((total.toLong() + 39) / 40).toInt().coerceAtLeast(1))
+                page = page.coerceAtMost(
+                    ((total.toLong() + source.displayPageSize - 1) / source.displayPageSize)
+                        .toInt()
+                        .coerceAtLeast(1),
+                )
             }
         }
-        val start = (page - 1) * COMIC_DISPLAY_PAGE_SIZE
-        // Local filters must run before slicing, including pages that filter to zero.
-        var remotePage: Int? = if (source.hasLocalFilters) 1 else start / source.remotePageSize + 1
-        var skipped = if (source.hasLocalFilters) start else start % source.remotePageSize
+        val start = (page - 1) * source.displayPageSize
+        // Some sources need filters applied before display-page slicing.
+        var remotePage: Int? = if (scanRemotePages) 1 else start / source.remotePageSize + 1
+        var skipped = if (scanRemotePages) start else start % source.remotePageSize
         val candidates = mutableListOf<Comic>()
         val seenIds = mutableSetOf<Int>()
         var reachedEnd = false
         var visibleTotal = 0
+        var remoteRequestCount = 0
         while (remotePage != null) {
             currentCoroutineContext().ensureActive()
             val result = fetch(remotePage, budget) ?: return null
-            if (!source.hasLocalFilters) knownTotal = result.total ?: knownTotal
+            remoteRequestCount++
+            if (!scanRemotePages) knownTotal = result.total ?: knownTotal
             val comics = result.comics.filter { seenIds.add(it.id) }
-            if (source.hasLocalFilters) {
+            if (scanRemotePages) {
                 visibleTotal += comics.size
                 val toSkip = skipped.coerceAtMost(comics.size)
                 skipped -= toSkip
@@ -186,31 +203,41 @@ internal class ComicPageSession(
             remotePage = result.nextKey
             reachedEnd = remotePage == null
             if (reachedEnd) break
+            if (source.maxRemotePagesPerDisplayPage?.let { remoteRequestCount >= it } == true) break
             // A warm-up only needs the next page's items, not another page's lookahead.
-            val required = if (budget != null) COMIC_DISPLAY_PAGE_SIZE else when {
-                source.hasLocalFilters || knownTotal == null ->
-                    if (page == 1) COMIC_PAGINATION_THRESHOLD else COMIC_DISPLAY_PAGE_SIZE + 1
-                knownTotal!! < COMIC_PAGINATION_THRESHOLD && page == 1 -> knownTotal!!
-                else -> COMIC_DISPLAY_PAGE_SIZE
+            val required = if (budget != null) source.displayPageSize else when {
+                scanRemotePages || knownTotal == null ->
+                    if (page == 1) source.firstPageProbeSize else source.displayPageSize + 1
+                knownTotal!! < source.paginationThreshold && page == 1 ->
+                    knownTotal!!.coerceAtMost(source.firstPageProbeSize)
+                else -> source.displayPageSize
             }
             if (candidates.size >= required) break
         }
         val total = when {
-            source.hasLocalFilters -> if (reachedEnd) visibleTotal else null
+            scanRemotePages -> if (reachedEnd) visibleTotal else null
             knownTotal != null -> knownTotal
             reachedEnd -> start + candidates.size
             else -> null
         }
-        if (page > 1 && total != null && total < COMIC_PAGINATION_THRESHOLD) {
+        if (page > 1 && total != null && total < source.paginationThreshold) {
             return loadPage(1, budget)
         }
         // A delete/refresh can invalidate the old last page. Recover without trapping the user.
         if (page > 1 && reachedEnd && candidates.isEmpty()) {
-            val lastPage = (((total ?: 0).toLong() + 39) / 40).toInt().coerceAtLeast(1)
+            val lastPage = (
+                ((total ?: 0).toLong() + source.displayPageSize - 1) / source.displayPageSize
+            ).toInt().coerceAtLeast(1)
             if (lastPage < page) return loadPage(lastPage, budget)
         }
-        val enabled = page > 1 || (total ?: candidates.size) >= COMIC_PAGINATION_THRESHOLD
-        val limit = if (enabled) COMIC_DISPLAY_PAGE_SIZE else COMIC_PAGINATION_THRESHOLD
+        val potentialNext = if (total != null) {
+            total.toLong() > start.toLong() + source.firstPageProbeSize
+        } else {
+            candidates.size > source.firstPageProbeSize || !reachedEnd
+        }
+        val enabled = page > 1 || potentialNext ||
+            (total ?: candidates.size) >= source.paginationThreshold
+        val limit = if (enabled) source.displayPageSize else source.firstPageProbeSize
         val hasNext = if (total != null) {
             total.toLong() > start.toLong() + limit
         } else {
@@ -218,7 +245,14 @@ internal class ComicPageSession(
         }
         return ComicDisplayPage(
             comics = candidates.take(limit),
-            state = ComicPageState(page, total, enabled, hasNext, isLoading = false),
+            state = ComicPageState(
+                page = page,
+                totalCount = total,
+                enabled = enabled,
+                hasNext = hasNext,
+                isLoading = false,
+                pageSize = source.displayPageSize,
+            ),
         )
     }
 }

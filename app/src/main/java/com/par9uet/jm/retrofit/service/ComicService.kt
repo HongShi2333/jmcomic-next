@@ -10,6 +10,7 @@ import com.par9uet.jm.retrofit.model.LikeComicResponse
 import com.par9uet.jm.retrofit.model.ResponseWrapper
 import com.par9uet.jm.retrofit.model.WeekRecommendComicResponse
 import com.par9uet.jm.retrofit.model.WeekResponse
+import com.par9uet.jm.network.BackgroundApiRequest
 import retrofit2.http.Field
 import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
@@ -23,6 +24,12 @@ interface ComicService {
     @GET("album")
     suspend fun getComicDetail(
         @Query("id") id: Int,
+    ): ResponseWrapper<ComicDetailResponse>
+
+    @GET("album")
+    suspend fun getBackgroundComicDetail(
+        @Query("id") id: Int,
+        @retrofit2.http.Tag backgroundRequest: BackgroundApiRequest,
     ): ResponseWrapper<ComicDetailResponse>
 
     @POST("like")
@@ -39,6 +46,11 @@ interface ComicService {
 
     @GET("promote")
     suspend fun getHomeSwiperComicList(): ResponseWrapper<List<HomeSwiperComicListItemResponse>>
+
+    @GET("promote")
+    suspend fun getBackgroundHomeSwiperComicList(
+        @retrofit2.http.Tag backgroundRequest: BackgroundApiRequest,
+    ): ResponseWrapper<List<HomeSwiperComicListItemResponse>>
 
     @GET("chapter_view_template")
     suspend fun getComicPicList(
@@ -58,6 +70,25 @@ interface ComicService {
         @Query("search_query") searchContent: String,
         @Query("main_tag") mainTag: Int = 0,
         @Query("t") time: String? = null,
+    ): ResponseWrapper<ComicListResponse>
+
+    @GET("search")
+    suspend fun getBackgroundComicList(
+        @Query("page") page: Int,
+        @Query("o") order: String,
+        @Query("search_query") searchContent: String,
+        @Query("main_tag") mainTag: Int,
+        @Query("t") time: String,
+        @retrofit2.http.Tag backgroundRequest: BackgroundApiRequest,
+    ): ResponseWrapper<ComicListResponse>
+
+    @GET("categories/filter")
+    suspend fun getBackgroundComicCategoryRankList(
+        @Query("page") page: Int,
+        @Query("order") order: String,
+        @Query("c") category: String,
+        @Query("o") orderByTime: String,
+        @retrofit2.http.Tag backgroundRequest: BackgroundApiRequest,
     ): ResponseWrapper<ComicListResponse>
 
     @GET("search")

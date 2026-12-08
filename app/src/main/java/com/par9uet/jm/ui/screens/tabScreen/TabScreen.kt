@@ -55,6 +55,19 @@ fun TabScreen(
             }
         }
     }
+    LaunchedEffect(isLogin, currentRoute) {
+        if (!isLogin && currentRoute == "collect") {
+            // Remove the protected tab before opening login so cancelling login
+            // returns to Home instead of re-entering Collect and opening login again.
+            tabNavController.navigate("home") {
+                popUpTo("collect") { inclusive = true }
+                launchSingleTop = true
+            }
+            mainNavController.navigate("login") {
+                launchSingleTop = true
+            }
+        }
+    }
     CompositionLocalProvider(
         LocalTabNavController provides tabNavController,
     ) {
@@ -100,11 +113,6 @@ fun TabScreen(
                             AiChatScreen()
                         }
                         composable("collect") {
-                            LaunchedEffect(isLogin) {
-                                if (!isLogin) {
-                                    mainNavController.navigate("login")
-                                }
-                            }
                             if (isLogin) {
                                 UserCollectComicScreen(
                                     useScaffold = false,

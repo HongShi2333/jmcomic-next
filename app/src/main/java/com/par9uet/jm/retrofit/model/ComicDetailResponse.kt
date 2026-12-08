@@ -1,5 +1,6 @@
 package com.par9uet.jm.retrofit.model
 
+import com.google.gson.JsonElement
 import com.google.gson.annotations.SerializedName
 import com.par9uet.jm.data.models.Comic
 import com.par9uet.jm.data.models.ComicChapter
@@ -30,6 +31,9 @@ data class ComicDetailResponse(
     // Some API responses include the cover directly. Keep it as a fallback when
     // the configured image host is unavailable (for example during DoH failures).
     val image: String? = null,
+    val category: JsonElement? = null,
+    @SerializedName("category_sub")
+    val categorySub: JsonElement? = null,
 ) {
     fun toComic(): Comic {
         return Comic(
@@ -60,7 +64,23 @@ data class ComicDetailResponse(
             seriesId = series_id,
             coverUrl = image.orEmpty(),
             price = price.toIntOrNull() ?: 0,
-            isBuy = purchased
+            isBuy = purchased,
+            supportsTracking = (series_id.isNotBlank() && series_id != "0") || series.size > 1,
+            typeList = listOfNotNull(category.titleValue(), categorySub.titleValue())
+                .filter(String::isNotBlank)
+                .distinct(),
         )
     }
+
+    private fun JsonElement?.titleValue(): String? = runCatching {
+        val element = this ?: return@runCatching null
+        when {
+            element.isJsonNull -> null
+            element.isJsonPrimitive -> element.asString
+            element.isJsonObject -> element.asJsonObject.get("title")
+                ?.takeIf { it.isJsonPrimitive }
+                ?.asString
+            else -> null
+        }
+    }.getOrNull()
 }

@@ -56,7 +56,7 @@ class HomeSwiperComicListItemResponse(
                     roleList = listOf(),
                     workList = listOf(),
                     isLike = false,
-                    isCollect = false,
+                    isCollect = it.is_favorite,
                     relateComicList = listOf(),
                     comicChapterList = listOf(),
                     coverUrl = it.image,

@@ -13,12 +13,12 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 
 val comicModule = module {
-    single { EmbeddedClientManager(get(), get()) }
+    single { EmbeddedClientManager(get(), get(), get()) }
     single { ComicRepositoryImpl(get(), get(), get(), get(), get(), get(), get()) } bind ComicRepository::class
     single { ComicTagCacheStorage(get()) }
     single { ComicTagFilter(get<ComicRepository>()::getComicDetail, get<ComicTagCacheStorage>()) }
 
     viewModel { ComicViewModel(get(), get(), get()) }
-    viewModel { ComicDetailViewModel(get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { ComicReadViewModel(get(), get(), get(), get(), get(), get()) }
+    viewModel { ComicDetailViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { ComicReadViewModel(get(), get(), get(), get(), get(), get(), get()) }
 }

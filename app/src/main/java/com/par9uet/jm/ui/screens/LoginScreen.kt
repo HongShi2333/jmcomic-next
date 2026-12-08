@@ -41,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +71,10 @@ fun LoginScreen(
     var password by rememberSaveable { mutableStateOf("") }
     val isLogin by userManager.isLoginState.collectAsState(false)
     val loginState by userViewModel.loginState.collectAsState()
+    val shouldReturnToPrevious = remember(mainNavController) {
+        val previousRoute = mainNavController.previousBackStackEntry?.destination?.route
+        previousRoute != null && previousRoute != "login"
+    }
 
     // 返回：若无可返回的页面则退回主页 tab
     fun goBack() {
@@ -83,8 +88,12 @@ fun LoginScreen(
 
     LaunchedEffect(isLogin) {
         if (isLogin) {
+            if (shouldReturnToPrevious && mainNavController.popBackStack()) {
+                return@LaunchedEffect
+            }
             mainNavController.navigate("tab/user") {
                 popUpTo("login") { inclusive = true }
+                launchSingleTop = true
             }
         }
     }

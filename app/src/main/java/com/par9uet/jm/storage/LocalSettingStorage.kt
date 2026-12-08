@@ -17,6 +17,8 @@ import com.par9uet.jm.data.models.COVER_CACHE_MAX_DURATION_HOURS
 import com.par9uet.jm.data.models.DEFAULT_COVER_CACHE_DURATION_HOURS
 import com.par9uet.jm.data.models.LauncherDisguise
 import com.par9uet.jm.data.models.LocalSetting
+import com.par9uet.jm.data.models.PREVIOUS_RELEASE_COMIC_API_DOMAINS
+import com.par9uet.jm.data.models.mergeComicApiDomains
 import com.par9uet.jm.utils.flattenBlockedTagTemplates
 import com.par9uet.jm.utils.normalizeBlockedTagList
 import com.par9uet.jm.utils.normalizeBlockedTagTemplates
@@ -106,7 +108,63 @@ class LocalSettingStorage(
                 } else {
                     ""
                 }
+                val savedApiList = runCatching { saved.apiList }.getOrNull().orEmpty()
+                val apiList = mergeComicApiDomains(savedApiList)
+                // Keep the user's last selected API first; BaseUrlInterceptor
+                // probes it first, then retains that release's saved fallback order.
+                val api = runCatching { saved.api }
+                    .getOrNull()
+                    .orEmpty()
+                    .trimEnd('/')
+                    .takeIf(String::isNotBlank)
+                    ?: apiList.first()
+                val apiAutoRouteOrder = runCatching { saved.apiAutoRouteOrder }
+                    .getOrNull()
+                    .orEmpty()
+                    .map { it.trim().removeSuffix("/") }
+                    .filter {
+                        it.isNotBlank() &&
+                            (it in apiList || it in PREVIOUS_RELEASE_COMIC_API_DOMAINS)
+                    }
+                    .distinct()
+                val savedManualDomains = if (savedJson.hasField("apiManualSelectedDomains")) {
+                    runCatching { saved.apiManualSelectedDomains }
+                        .getOrNull()
+                        .orEmpty()
+                        .map { it.trim().removeSuffix("/") }
+                        .filter { it.isNotBlank() && (it in apiList || it == api) }
+                        .distinct()
+                } else {
+                    emptyList()
+                }
+                val apiManualSelectedDomains = (listOf(api) + savedManualDomains).distinct()
+                val apiAutoUnavailableDomains = runCatching { saved.apiAutoUnavailableDomains }
+                    .getOrNull()
+                    .orEmpty()
+                    .map { it.trim().removeSuffix("/") }
+                    .filter {
+                        it.isNotBlank() &&
+                            (it in apiList || it in PREVIOUS_RELEASE_COMIC_API_DOMAINS)
+                    }
+                    .distinct()
                 saved.copy(
+                    apiList = apiList,
+                    api = api,
+                    apiAutoRoutingEnabled = if (savedJson.hasField("apiAutoRoutingEnabled")) {
+                        runCatching { saved.apiAutoRoutingEnabled }.getOrDefault(true)
+                    } else {
+                        true
+                    },
+                    apiManualSelectedDomains = apiManualSelectedDomains,
+                    apiAutoRouteOrder = apiAutoRouteOrder,
+                    apiAutoUnavailableDomains = apiAutoUnavailableDomains,
+                    recommendationFeedbackEnabled = if (
+                        savedJson.hasField("recommendationFeedbackEnabled")
+                    ) {
+                        saved.recommendationFeedbackEnabled
+                    } else {
+                        true
+                    },
                     comicApiSourceList = listOf(
                         COMIC_API_SOURCE_BUILTIN,
                         COMIC_API_SOURCE_NETWORK,
@@ -133,6 +191,11 @@ class LocalSettingStorage(
                         LauncherDisguise.fromId(saved.launcherDisguise).id
                     } else {
                         LauncherDisguise.Default.id
+                    },
+                    backgroundPrivacyEnabled = if (savedJson.hasField("backgroundPrivacyEnabled")) {
+                        saved.backgroundPrivacyEnabled
+                    } else {
+                        true
                     },
                     blockedTagList = flattenBlockedTagTemplates(migratedTemplates),
                     blockedTagTemplateList = migratedTemplates,
